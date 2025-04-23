@@ -1,0 +1,9 @@
+*~
+.gdb_history
+gen.cpp
+*.out
+data-generator/input
+data-generator/output
+query_definitions/definitions/**/*.sql
+query_definitions/gen/*.cpp
+query_definitions/queries/*
