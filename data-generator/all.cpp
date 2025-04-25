@@ -1,5 +1,4 @@
 #include "csv.hpp"
-#include "pqlite-reader.hpp"
 #include "table-reader.hpp"
 #include "tpch.hpp"
 
@@ -12,7 +11,6 @@ using namespace p2c;
 namespace fs = std::filesystem;
 
 void output_columnfiles(const std::string &outdir, const fs::path &iprefix);
-void output_pqlite(const std::string &outdir, const fs::path &iprefix);
 
 int main(int argc, char *argv[]) {
   // takes two arguments: the directory containing all database tables
@@ -24,7 +22,7 @@ int main(int argc, char *argv[]) {
   std::string out = argc > 3 ? argv[3] : "output";
   fs::path iprefix(argv[1]);
   if (pqlite) {
-    output_pqlite(out, iprefix);
+    throw std::runtime_error{"Will be added later in the semester!"};
   } else {
     output_columnfiles(out, iprefix);
   }
@@ -78,66 +76,6 @@ void output_columnfiles(const std::string &outdir, const fs::path &iprefix) {
   {
     supplier::reader reader(outdir + "/supplier/", (iprefix / "supplier.tbl").c_str(), supplier_c.data());
     auto rows = reader.read();
-    std::cout << "read " << rows << " rows for supplier" << std::endl;
-  }
-}
-
-void output_pqlite(const std::string& outdir, const fs::path& iprefix) {
-  fs::create_directories(outdir);
-  // orders
-  {
-    using reader = orders::forward_columns<PQLiteTableReader>;
-    reader conv(outdir + "/orders.pqlite", (iprefix / "orders.tbl").c_str(), std::span(orders_c));
-    auto rows = conv.read();
-    std::cout << "read " << rows << " rows for orders" << std::endl;
-  }
-  // nation
-  {
-    using reader = nation::forward_columns<PQLiteTableReader>;
-    reader conv(outdir + "/nation.pqlite", (iprefix / "nation.tbl").c_str(), std::span(nation_c));
-    auto rows = conv.read();
-    std::cout << "read " << rows << " rows for nation" << std::endl;
-  }
-  // customer
-  {
-    using reader = customer::forward_columns<PQLiteTableReader>;
-    reader conv(outdir + "/customer.pqlite", (iprefix / "customer.tbl").c_str(), std::span(customer_c));
-    auto rows = conv.read();
-    std::cout << "read " << rows << " rows for customer" << std::endl;
-  }
-  // lineitem
-  {
-    using reader = lineitem::forward_columns<PQLiteTableReader>;
-    reader conv(outdir + "/lineitem.pqlite", (iprefix / "lineitem.tbl").c_str(), std::span(lineitem_c));
-    auto rows = conv.read();
-    std::cout << "read " << rows << " rows for lineitem" << std::endl;
-  }
-  // part
-  {
-    using reader = part::forward_columns<PQLiteTableReader>;
-    reader conv(outdir + "/part.pqlite", (iprefix / "part.tbl").c_str(), std::span(part_c));
-    auto rows = conv.read();
-    std::cout << "read " << rows << " rows for part" << std::endl;
-  }
-  // partsupp
-  {
-    using reader = partsupp::forward_columns<PQLiteTableReader>;
-    reader conv(outdir + "/partsupp.pqlite", (iprefix / "partsupp.tbl").c_str(), std::span(partsupp_c));
-    auto rows = conv.read();
-    std::cout << "read " << rows << " rows for partsupp" << std::endl;
-  }
-  // region
-  {
-    using reader = region::forward_columns<PQLiteTableReader>;
-    reader conv(outdir + "/region.pqlite", (iprefix / "region.tbl").c_str(), std::span(region_c));
-    auto rows = conv.read();
-    std::cout << "read " << rows << " rows for region" << std::endl;
-  }
-  // supplier
-  {
-    using reader = supplier::forward_columns<PQLiteTableReader>;
-    reader conv(outdir + "/supplier.pqlite", (iprefix / "supplier.tbl").c_str(), std::span(supplier_c));
-    auto rows = conv.read();
     std::cout << "read " << rows << " rows for supplier" << std::endl;
   }
 }
