@@ -20,6 +20,10 @@ We assume that you are running x86 linux and have a somewhat recent C++ compiler
 If you do not, some of the assignments we give you may not compile.
 It is then up to you to either set up a linux development environment or change the assignment code to work on your platform.
 
+In addition to standard C++, we use the library [fmt](fmt.dev) for formatting strings, thus simplifying the generation of C++ code.
+
+The libraries [Get Started](https://fmt.dev/11.1/get-started/) page includes installation instructions for Debian/Ubuntu, Homebrew, Conda and vcpkg as well as building from source.
+
 ## Assignments
 After each exercise session, we will publish a new assignment which is to be completed until the next exercise session.
 To see a new assignment, you need to update the fork with the latest changes from the task template repository.
