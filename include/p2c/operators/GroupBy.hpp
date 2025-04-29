@@ -18,23 +18,23 @@ struct Aggregate {
 // Sample concrete implementation of an aggregate function
 struct CountAggregate : Aggregate {
   CountAggregate(std::string name) : Aggregate(name, Type::Integer) {}
-  std::string genInitValue() override { throw std::runtime_error{"Implement me!"}; }
-  std::string genUpdate(std::string oldValueRef) override { throw std::runtime_error{"Implement me!"}; }
+  std::string genInitValue() override { return "1"; }
+  std::string genUpdate(std::string oldValueRef) override { return fmt::format("{} + 1", oldValueRef); }
 };
 
 struct SumAggregate : Aggregate {
   SumAggregate(std::string name, IU* _inputIU) : Aggregate(name, _inputIU) {}
-  std::string genInitValue() override { throw std::runtime_error{"Implement me!"}; }
+  std::string genInitValue() override {return fmt::format("{}", inputIU->varname); }
   std::string genUpdate(std::string oldValueRef) override {
-    throw std::runtime_error{"Implement me!"};
+    return fmt::format("{} + {}", oldValueRef, inputIU->varname);
   }
 };
 
 struct MaxAggregate : Aggregate {
   MaxAggregate(std::string name, IU* _inputIU) : Aggregate(name, _inputIU) {}
-  std::string genInitValue() override { throw std::runtime_error{"Implement me!"}; }
+  std::string genInitValue() override { return fmt::format("{}", inputIU->varname); }
   std::string genUpdate(std::string oldValueRef) override {
-    throw std::runtime_error{"Implement me!"};
+    return fmt::format("std::max({}, {})", oldValueRef, inputIU->varname);
   }
 };
 
@@ -42,7 +42,7 @@ struct MinAggregate : Aggregate {
     MinAggregate(std::string name, IU* _inputIU) : Aggregate(name, _inputIU) {}
     std::string genInitValue() override { return fmt::format("{}", inputIU->varname); }
     std::string genUpdate(std::string oldValueRef) override {
-      throw std::runtime_error{"Implement me!"};
+      return fmt::format("std::min({}, {})", oldValueRef, inputIU->varname);
     }
   };
 
@@ -50,7 +50,7 @@ struct MinAggregate : Aggregate {
     AnyAggregate(std::string name, IU* _inputIU) : Aggregate(name, _inputIU) {}
     std::string genInitValue() override { return fmt::format("{}", inputIU->varname); }
     std::string genUpdate(std::string oldValueRef) override {
-      throw std::runtime_error{"Implement me!"};
+      return oldValueRef;
     }
   };
 
@@ -86,12 +86,72 @@ struct GroupBy : public Operator {
     IUSet availableIUs() override { return groupKeyIUs | IUSet(resultIUs()); }
 
     void produce(const IUSet& required, ConsumerFn consume) override {
-      throw std::runtime_error{"Implement me!"};
-    }
+      IUSet requiredIUs = groupKeyIUs | inputIUs();
 
-    IU* getIU(const std::string& attName) {
-      throw std::runtime_error{"Implement me!"};
+      // create the hash table
+      fmt::print("unordered_map<tuple<{}>, tuple<{}>> {};\n",
+          formatTypes(groupKeyIUs.v),
+          formatTypes(resultIUs()),
+          ht.varname);
+  
+      // push hash table
+      input->produce(requiredIUs, [&]() {
+  
+          // Create group key
+          fmt::print("auto key = std::make_tuple({});\n", formatVarnames(groupKeyIUs.v));
+          fmt::print("auto it = {}.find(key);\n", ht.varname);
+  
+          // new group
+          fmt::print("if (it == {}.end()) {{\n", ht.varname);
+          std::vector<std::string> initValues;
+          for (const auto& agg : aggs) {
+            auto initVal = agg->genInitValue();
+            initValues.push_back(initVal);
+        }
+  
+          fmt::print("{}.insert({{key, std::make_tuple({})}});\n",
+              ht.varname, fmt::join(initValues, ", "));
+          fmt::print("}} else {{\n");
+  
+          // existing
+          fmt::print("auto& agg = it->second;\n");
+          for (unsigned i = 0; i < aggs.size(); i++) {
+              const auto& agg = aggs[i];
+              auto updateExpr = agg->genUpdate(fmt::format("std::get<{}>(agg)", i));
+              fmt::print("std::get<{}>(agg) = {};\n", i, updateExpr);
+          }
+          fmt::print("}}\n");
+      });
+  
+      // Emit phase
+      genBlock(fmt::format("for (auto& [key, agg] : {})", ht.varname), [&]() {
+          for (unsigned i = 0; i < groupKeyIUs.v.size(); i++) {
+              IU* iu = groupKeyIUs.v[i];
+              provideIU(iu, fmt::format("get<{}>(key)", i));
+          }
+  
+          for (unsigned i = 0; i < aggs.size(); i++) {
+              IU* iu = &aggs[i]->resultIU;
+              provideIU(iu, fmt::format("get<{}>(agg)", i));
+          }
+  
+          consume();
+      });
+  }
+  
+  
+
+  IU* getIU(const std::string& attName) {
+    for (IU* iu : groupKeyIUs.v) {
+        if (iu->name == attName)  
+            return iu;
     }
+    for (const auto& agg : aggs) {
+        if (agg->resultIU.name == attName)  
+            return &agg->resultIU;
+    }
+    throw std::runtime_error("Unknown IU requested in GroupBy: " + attName);
+}
 };
 
 }  // namespace p2c
