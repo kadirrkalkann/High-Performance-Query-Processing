@@ -4,10 +4,11 @@
 After forking the repository, please give us (Pascal Ginter, Bohyun Lee) access to your fork. For this, navigate to `Manage` -> `Members` -> `Invite members`. As role, choose `Reporter`.
 
 Also fill in the following personal information, so we can identify you for grading.
-- First name: <>
-- Surname: <>
-- Matriculation number: <>
-- Leaderboard alias: <>
+
+- First name: Kadir
+- Surname: Kalkan
+- Matriculation number: 03780574
+
 
 ## Repository setup
 After cloning the repository, it is necessary to generate the TPC-H data used in the exercises once.
