@@ -6,19 +6,15 @@ namespace p2c {
 
 // hash join operator
 struct InnerJoin : public HashJoin {
-    // TODO: figure out which parts of this logic can be generalized for semi and anti joins
-    std::unique_ptr<Operator> left;
-    std::unique_ptr<Operator> right;
-    std::vector<IU*> leftKeyIUs, rightKeyIUs;
-    IU ht{"joinHT", Type::Undefined};
+   
 
     // constructor
-    InnerJoin(std::unique_ptr<Operator> left, std::unique_ptr<Operator> right,
-             const std::vector<IU*>& leftKeyIUs, const std::vector<IU*>& rightKeyIUs)
-        : left(std::move(left)),
-          right(std::move(right)),
-          leftKeyIUs(leftKeyIUs),
-          rightKeyIUs(rightKeyIUs) {}
+    InnerJoin(std::unique_ptr<Operator> left,
+        std::unique_ptr<Operator> right,
+        const std::vector<IU*>& leftKeyIUs,
+        const std::vector<IU*>& rightKeyIUs,
+        std::unique_ptr<Exp> joinCond)
+  : HashJoin(std::move(left), std::move(right), leftKeyIUs, rightKeyIUs) {}
 
     // destructor
     ~InnerJoin() {}
@@ -26,7 +22,6 @@ struct InnerJoin : public HashJoin {
     IUSet availableIUs() override { return left->availableIUs() | right->availableIUs(); }
 
     void produce(const IUSet& required, ConsumerFn consume) override {
-        throw std::runtime_error("Parallelize me!");
         // figure out where required IUs come from
         IUSet leftRequiredIUs = (required & left->availableIUs()) | IUSet(leftKeyIUs);
         IUSet rightRequiredIUs = (required & right->availableIUs()) | IUSet(rightKeyIUs);
