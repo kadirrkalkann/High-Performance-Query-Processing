@@ -13,9 +13,11 @@
 
 #include "tpch.hpp"
 #include "debug.hpp"
+#include "parallel.hpp"
 #include "perfevent.hpp"
 
 using namespace std;
+using namespace hpqp;
 using namespace p2c;
 
 int main(int argc, char** argv) {
