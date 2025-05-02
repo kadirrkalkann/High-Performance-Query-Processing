@@ -85,7 +85,7 @@ class AssertTupleSink : public TupleSink {
     if (printAssertions) {
       fmt::print("std::cout << \"expected == actual: \"  << std::endl;\n");
     }
-    fmt::print(R"(if (db.lineitem.tupleCount != 6001215) {{ std::cout << "Skipping result check on larger scale factors" << std::endl; }} )");
+    fmt::print(R"(if (db.lineitem.tupleCount != 6001215) {{ std::cerr << "Skipping result check on larger scale factors" << std::endl; }} )");
     op->produce(IUSet(ius), [&]() {
       // only check scale factor 1
       fmt::print("if (db.lineitem.tupleCount != 6001215) {{ continue; }}\n");
@@ -97,7 +97,7 @@ class AssertTupleSink : public TupleSink {
       }
       fmt::print("{}_idx++;\n", expectedVarPrefix);
     });
-    fmt::print("ensure({0}_idx == {0}_{1}.size());\n", expectedVarPrefix, ius[0]->name);
+    fmt::print(R"(if (db.lineitem.tupleCount == 6001215) {{ ensure({0}_idx == {0}_{1}.size()); }} )", expectedVarPrefix, ius[0]->name);
   }
 };
 

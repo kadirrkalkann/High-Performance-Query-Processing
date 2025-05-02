@@ -4,9 +4,11 @@
 After forking the repository, please give us (Pascal Ginter, Bohyun Lee) access to your fork. For this, navigate to `Manage` -> `Members` -> `Invite members`. As role, choose `Reporter`.
 
 Also fill in the following personal information, so we can identify you for grading.
+
 - First name: Kadir
 - Surname: Kalkan
 - Matriculation number: 03780574
+
 
 ## Repository setup
 After cloning the repository, it is necessary to generate the TPC-H data used in the exercises once.
@@ -35,7 +37,13 @@ To submit your code, create a branch called `week<X>` and push it.
 Use `make <query-name>` for end-to-end compilation of a given query. The resulting executable will be in `queries/executables/<query-name>.out`. You can use usual debugging tools like `gdb` to debug runtime issues.
 
 You can inspect the generated code in `queries/gen/<query-name>.cpp`. This can help you with compilation issues or logical issues in your generated code. 
+
+## Submitting to the leaderboard
+Use `python submit.py <query-name> <data-location>` to measure and submit the runtime for an existing executable. Your time will be visible on the leaderboard website after refreshing the page.
+
+Before submitting, make sure you have added an alias under which you will appear on the leaderboard to this README. For competitive performance, make sure you have compiled the executable with `target=release`.
+
 ## Useful links
 - [Course on Moodle](https://www.moodle.tum.de/course/view.php?id=106626)
-- [Submission and Leaderboard](https://hpqp-leaderboard.dis.cit.tum.de/) Coming soon!
+- [Submission and Leaderboard](https://hpqp-leaderboard.dis.cit.tum.de/)
 - [Assignment Repository](https://gitlab.lrz.de/hpqp-ss25/tasks-template)
