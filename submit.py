@@ -73,6 +73,6 @@ if __name__ == "__main__":
     if response.status_code == 200:
         print('Registered a runtime of ' + payload['time'] + ' on query ' + payload['query'] + ' for ' + payload['username'])
     elif response.status_code == 401:
-        print('Don`t tamper with the sumbission script!')
+        print('Don`t tamper with the submission script!')
     else:
         print('Could not reach leaderboard. Make sure you are in the TUM VPN')
