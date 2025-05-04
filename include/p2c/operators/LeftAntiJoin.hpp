@@ -6,51 +6,100 @@ namespace p2c {
 // hash join operator
 struct LeftAntiJoin : public HashJoin {
     IU iterator{"iterator", Type::Undefined};
+    std::unique_ptr<Exp> joinCond;
 
     // constructor
     LeftAntiJoin(std::unique_ptr<Operator> left, std::unique_ptr<Operator> right,
-             const std::vector<IU*>& leftKeyIUs,const std::vector<IU*>& rightKeyIUs, std::unique_ptr<Exp>(joinCond)): HashJoin(std::move(left), std::move(right), leftKeyIUs, rightKeyIUs) {}
+             const std::vector<IU*>& leftKeyIUs,const std::vector<IU*>& rightKeyIUs, std::unique_ptr<Exp>(joinCond)): HashJoin(std::move(left), std::move(right), leftKeyIUs, rightKeyIUs), joinCond(std::move(joinCond)) {}
 
     // destructor
     ~LeftAntiJoin() {}
 
     void produce(const IUSet& required, ConsumerFn consume) override {
-        IUSet leftRequiredIUs = (required & left->availableIUs()) | IUSet(leftKeyIUs); // we want both key and value to store
-        IUSet rightRequiredIUs =  IUSet(rightKeyIUs); // we only need keys because it is leftsemijoin
-        IUSet leftPayloadIUs =
-            leftRequiredIUs - IUSet(leftKeyIUs);  // these we need to store in hash table as payload
         
-        // build hash table as in innerjoin
-        fmt::print("unordered_multimap<tuple<{}>, tuple<{}>> {};\n", formatTypes(leftKeyIUs),
-                   formatTypes(leftPayloadIUs.v), ht.varname);
-        // Step 1: Build hash table from RIGHT
-        right->produce(rightRequiredIUs, [&]() {
-            fmt::print("{}.insert({{{{{}}}, {{}}}});\n", ht.varname, formatVarnames(rightKeyIUs));
-        });
+        IUSet joinCondLeftIUs;
+        IUSet joinCondRightIUs;
 
-        // probe hash table
-        right->produce(rightRequiredIUs, [&]() {
-            // iterate over matches
-            genBlock(
-                fmt::format("auto range = {}.equal_range({{{}}});\nif (range.first == range.second)",
-                    ht.varname, formatVarnames(rightKeyIUs)),
-                [&]() {
-                    // unpack payload
-                    unsigned countP = 0;
-                    for (IU* iu : leftPayloadIUs)
-                        provideIU(iu, fmt::format("get<{}>(range.first->second)", countP++));
-                    // unpack keys if needed
-                    for (unsigned i = 0; i < leftKeyIUs.size(); i++) {
-                        IU* iu = leftKeyIUs[i];
-                        if (required.contains(iu))
-                            provideIU(iu, fmt::format("get<{}>(range.first->first)", i));
-                    }
-                    // consume
-                    consume();
-                });
+        if (joinCond) {
+            joinCondLeftIUs = joinCond->iusUsed() & left->availableIUs();
+            joinCondRightIUs = joinCond->iusUsed() & right->availableIUs();
+        }
+
+        IUSet leftRequiredIUs = (required & left->availableIUs()) | IUSet(leftKeyIUs);
+        if (joinCond) leftRequiredIUs = leftRequiredIUs | joinCondLeftIUs;
+        IUSet leftPayloadIUs = leftRequiredIUs - IUSet(leftKeyIUs);
+
+        IUSet rightRequiredIUs = (required & right->availableIUs()) | IUSet(rightKeyIUs);
+        if (joinCond) rightRequiredIUs = rightRequiredIUs | joinCondRightIUs;
+    
+        // Step 2: Build hash table (with marker in payload)
+        fmt::print("unordered_multimap<tuple<{}>, tuple<{}, bool>> {};\n", 
+                   formatTypes(leftKeyIUs), 
+                   formatTypes(leftPayloadIUs.v), 
+                   ht.varname);
+    
+        left->produce(leftRequiredIUs, [&]() {
+            fmt::print("{}.insert({{{{{}}}, {{{}, false}}}});\n", 
+                       ht.varname, 
+                       formatVarnames(leftKeyIUs), 
+                       formatVarnames(leftPayloadIUs.v));
         });
-        
+    
+        // Step 3: Probe hash table (mark matching left tuples)
+        right->produce(rightRequiredIUs, [&]() {
+            genBlock(fmt::format("for (auto range = {}.equal_range({{{}}}); range.first!=range.second; range.first++)",
+                                 ht.varname, formatVarnames(rightKeyIUs)),
+                     [&]() {
+
+                         // unpack left payload
+                         unsigned countP = 0;
+                         for (IU* iu : leftPayloadIUs)
+                             provideIU(iu, fmt::format("get<{}>(range.first->second)", countP++));
+
+
+                         // unpack left keys if needed
+                         for (unsigned i = 0; i < leftKeyIUs.size(); i++) {
+                             IU* iu = leftKeyIUs[i];
+                             if (required.contains(iu))
+                                 provideIU(iu, fmt::format("get<{}>(range.first->first)", i));
+                         }
+
+                         // Check join condition
+                         if (joinCond) {
+                             genBlock(fmt::format("if ({})", joinCond->compile()), [&]() {
+                                 // mark → join found
+                                 fmt::print("get<{}>(range.first->second) = true;\n", leftPayloadIUs.size());
+                             });
+                         } else {
+                             // no joinCond → always mark
+                             fmt::print("get<{}>(range.first->second) = true;\n", leftPayloadIUs.size());
+                         }
+                     });
+        });
+    
+        // Step 4: Emit unmatched (unmarked) left tuples
+        fmt::print("for (auto& entry : {}) {{\n", ht.varname);
+        fmt::print("if (!get<{}>(entry.second)) {{\n", leftPayloadIUs.size());
+
+        // unpack payload
+        unsigned countP = 0;
+        for (IU* iu : leftPayloadIUs)
+            provideIU(iu, fmt::format("get<{}>(entry.second)", countP++));
+
+        // unpack keys if needed
+        for (unsigned i = 0; i < leftKeyIUs.size(); i++) {
+            IU* iu = leftKeyIUs[i];
+            if (required.contains(iu))
+                provideIU(iu, fmt::format("get<{}>(entry.first)", i));
+        }
+
+        // emit unmatched tuple
+        consume();
+
+        fmt::print("}}\n"); // end if
+        fmt::print("}}\n"); // end for
     }
+    
 
     IUSet availableIUs() override { return left->availableIUs(); }
 };
