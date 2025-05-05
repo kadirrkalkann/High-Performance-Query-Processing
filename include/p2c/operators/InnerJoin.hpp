@@ -21,7 +21,7 @@ struct InnerJoin : public HashJoin {
 
     IUSet availableIUs() override { return left->availableIUs() | right->availableIUs(); }
 
-    void produce(const IUSet& required, ConsumerFn consume) override {
+    void produce(const IUSet& required, ConsumerFn consume, MorselInitFn init) override {
         // figure out where required IUs come from
         IUSet leftRequiredIUs = (required & left->availableIUs()) | IUSet(leftKeyIUs);
         IUSet rightRequiredIUs = (required & right->availableIUs()) | IUSet(rightKeyIUs);
@@ -35,7 +35,7 @@ struct InnerJoin : public HashJoin {
             // insert tuple into hash table
             fmt::print("{}.insert({{{{{}}}, {{{}}}}});\n", ht.varname, formatVarnames(leftKeyIUs),
                        formatVarnames(leftPayloadIUs.v));
-        });
+        },init);
 
         // probe hash table
         right->produce(rightRequiredIUs, [&]() {
@@ -58,7 +58,7 @@ struct InnerJoin : public HashJoin {
                     // consume
                     consume();
                 });
-        });
+        },init );
     }
 };
 

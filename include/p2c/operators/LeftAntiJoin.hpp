@@ -15,7 +15,7 @@ struct LeftAntiJoin : public HashJoin {
     // destructor
     ~LeftAntiJoin() {}
 
-    void produce(const IUSet& required, ConsumerFn consume) override {
+    void produce(const IUSet& required, ConsumerFn consume, MorselInitFn init) override {
         
         IUSet joinCondLeftIUs;
         IUSet joinCondRightIUs;
@@ -43,7 +43,7 @@ struct LeftAntiJoin : public HashJoin {
                        ht.varname, 
                        formatVarnames(leftKeyIUs), 
                        formatVarnames(leftPayloadIUs.v));
-        });
+        },init );
     
         // Step 3: Probe hash table (mark matching left tuples)
         right->produce(rightRequiredIUs, [&]() {
@@ -75,7 +75,7 @@ struct LeftAntiJoin : public HashJoin {
                              fmt::print("get<{}>(range.first->second) = true;\n", leftPayloadIUs.size());
                          }
                      });
-        });
+        },init);
     
         // Step 4: Emit unmatched (unmarked) left tuples
         fmt::print("for (auto& entry : {}) {{\n", ht.varname);
