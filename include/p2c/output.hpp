@@ -35,7 +35,7 @@ class PrintTupleSink : public TupleSink {
     op->produce(IUSet(ius), [&]() {
       for (IU* iu : ius) fmt::print(R"(std::cout << {} << "{}";)", iu->varname, sep);
       fmt::print("cout << endl;\n");
-    });
+    }, []() {});
   }
 };
 
@@ -61,7 +61,7 @@ class AssertTupleSink : public TupleSink {
       op->produce(IUSet(ius), [&]() {
         fmt::print("std::cout << \"\033[1;31mskipping umbra result comparison because umbra was not available!\033[0m\" << std::endl;");
         fmt::print("{}_idx++;\n", expectedVarPrefix);
-      });
+      }, []() {});
       return;
     }
     for (size_t i=0; i!=ius.size(); i++) {
@@ -96,7 +96,7 @@ class AssertTupleSink : public TupleSink {
         fmt::print("ensure(type_tag<{}>::approx({}_{}[{}_idx], {}));\n", tname(iu->type), expectedVarPrefix, iu->name, expectedVarPrefix, iu->varname);
       }
       fmt::print("{}_idx++;\n", expectedVarPrefix);
-    });
+    }, []() {});
     fmt::print(R"(if (db.lineitem.tupleCount == 6001215) {{ ensure({0}_idx == {0}_{1}.size()); }} )", expectedVarPrefix, ius[0]->name);
   }
 };

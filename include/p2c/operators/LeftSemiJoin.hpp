@@ -20,7 +20,7 @@ struct LeftSemiJoin : public HashJoin {
     // destructor
     ~LeftSemiJoin() {}
 
-    void produce(const IUSet& required, ConsumerFn consume) override {
+    void produce(const IUSet& required, ConsumerFn consume, MorselInitFn init) override {
         // Step 1: Figure out which IUs are required from left
         IUSet joinCondLeftIUs;
         IUSet joinCondRightIUs;
@@ -52,7 +52,7 @@ struct LeftSemiJoin : public HashJoin {
                        ht.varname, 
                        formatVarnames(leftKeyIUs), 
                        formatVarnames(leftPayloadIUs.v));
-        });
+        },init );
     
         right->produce(rightRequiredIUs, [&]() {
             genBlock(
@@ -92,7 +92,7 @@ struct LeftSemiJoin : public HashJoin {
 
                     fmt::print("}}\n"); // end marker flag if
                 });
-        });
+        },init);
         
     }
     

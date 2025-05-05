@@ -85,7 +85,7 @@ struct GroupBy : public Operator {
 
     IUSet availableIUs() override { return groupKeyIUs | IUSet(resultIUs()); }
 
-    void produce(const IUSet& required, ConsumerFn consume) override {
+    void produce(const IUSet& required, ConsumerFn consume,MorselInitFn init) override {
       IUSet requiredIUs = groupKeyIUs | inputIUs();
 
       // create the hash table
@@ -121,7 +121,7 @@ struct GroupBy : public Operator {
               fmt::print("std::get<{}>(agg) = {};\n", i, updateExpr);
           }
           fmt::print("}}\n");
-      });
+      }, init);
   
       // Emit phase
       genBlock(fmt::format("for (auto& [key, agg] : {})", ht.varname), [&]() {

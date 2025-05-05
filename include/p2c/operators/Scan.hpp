@@ -34,7 +34,8 @@ struct Scan : public Operator {
         return result;
     }
 
-    void produce(const IUSet& required, ConsumerFn consume) override {
+    void produce(const IUSet& required, ConsumerFn consume, MorselInitFn init) override {
+        init();
         genBlock(fmt::format("for (uint64_t i = 0; i != db.{}.tupleCount; i++)", relName), [&]() {
             for (IU* iu : required) provideIU(iu, fmt::format("db.{}.{}[i]", relName, iu->name));
             consume();

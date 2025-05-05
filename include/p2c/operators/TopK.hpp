@@ -26,7 +26,8 @@ struct TopK : public Operator {
       return input->availableIUs();
     }
  
-    void produce(const IUSet& required, ConsumerFn consume) override {
+    void produce(const IUSet& required, ConsumerFn consume, MorselInitFn init) override {
+
       
       IUSet restIUs = required - IUSet(keyIUs);
       std::vector<IU*> allIUs = keyIUs;
@@ -57,7 +58,7 @@ struct TopK : public Operator {
           fmt::print("    {}.pop();\n", pq.varname);
           fmt::print("    {}.push({{{}}});\n", pq.varname, formatVarnames(allIUs));
           fmt::print("}}\n");
-      });
+      },init);
   
       // move Top-K to vector for final sorting
       fmt::print("vector<tuple<{}>> {};\n", formatTypes(allIUs), buffer.varname);

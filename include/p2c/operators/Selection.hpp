@@ -18,10 +18,11 @@ struct Selection : public Operator {
 
     IUSet availableIUs() override { return input->availableIUs(); }
 
-    void produce(const IUSet& required, ConsumerFn consume) override {
+    void produce(const IUSet& required, ConsumerFn consume, MorselInitFn init) override {
+
         input->produce(required | pred->iusUsed(), [&]() {
             genBlock(fmt::format("if ({})", pred->compile()), [&]() { consume(); });
-        });
+        },init);
     }
 };
 

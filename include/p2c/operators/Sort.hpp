@@ -20,7 +20,8 @@ struct Sort : public Operator {
 
   IUSet availableIUs() override { return input->availableIUs(); }
 
-  void produce(const IUSet& required, ConsumerFn consume) override {
+  void produce(const IUSet& required, ConsumerFn consume, MorselInitFn init) override {
+
     // compute IUs
     IUSet restIUs = required - IUSet(keyIUs);
     std::vector<IU*> allIUs = keyIUs;
@@ -39,7 +40,7 @@ struct Sort : public Operator {
 
     // collect tuples
     fmt::print("vector<tuple<{}>> {};\n", formatTypes(allIUs), v.varname);
-    input->produce(IUSet(allIUs), [&]() { fmt::print("{}.push_back({{{}}});\n", v.varname, formatVarnames(allIUs)); });
+    input->produce(IUSet(allIUs), [&]() { fmt::print("{}.push_back({{{}}});\n", v.varname, formatVarnames(allIUs)); },init);
 
     // sort
     fmt::print(
