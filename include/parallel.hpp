@@ -40,6 +40,9 @@ void parallel_for(size_t threads, BlockedRange range, const std::function<void(B
 
     for (auto& thread : workers)
         thread.join();
+
+    // Add this to make sure everything is visible globally:
+    std::atomic_thread_fence(std::memory_order_seq_cst);
 }
 
 template <class T>
@@ -85,63 +88,64 @@ class enumerable_thread_specific {
 
 struct Buffer {
   union {
-      size_t bytes_used = sizeof(Buffer);  // Start allocation after header (this struct itself)
-      size_t count;                        // finalized tuple count
+      size_t bytes_used = sizeof(Buffer); // Initial offset after header
+      size_t count;                       // Filled when finalized
   };
 
-  // Allocate space for tuple data
-  char* alloc(size_t size) {
-      char* ptr = reinterpret_cast<char*>(this) + bytes_used;
-      bytes_used += size;
-      return ptr;
-  }
+  char* alloc(size_t size, size_t alignment = alignof(std::max_align_t)) {
+    // Ensure we are not writing before header
+    assert(bytes_used >= sizeof(Buffer));
 
-  // Finalize → calculate number of tuples
+    uintptr_t raw_addr = reinterpret_cast<uintptr_t>(this) + bytes_used;
+
+    // Align the address
+    uintptr_t aligned_addr = (raw_addr + alignment - 1) & ~(alignment - 1);
+
+    // Update bytes_used accordingly
+    bytes_used = aligned_addr - reinterpret_cast<uintptr_t>(this) + size;
+
+    return reinterpret_cast<char*>(aligned_addr);
+}
+
+  // Finalize after writing tuples
   void finalize(size_t tuple_size) {
+      assert(bytes_used >= sizeof(Buffer)); // Must be after header
       auto bytes = bytes_used - sizeof(Buffer);
+      assert(bytes % tuple_size == 0); // Bytes must exactly fit tuple size
       count = bytes / tuple_size;
-      // Optional safety check (commented out in slides)
-      // assert(bytes % tuple_size == 0);
   }
-
-
-
-
 };
 
 
-struct ThreadLocalBuffer {
-  size_t alloc_size, tuple_size;                     // Fixed size tuples only
-  std::unique_ptr<Buffer> current;                   // Currently active buffer
-  std::vector<std::unique_ptr<Buffer>> old_buffers;  // Full buffers
 
-  // Constructor
+
+struct ThreadLocalBuffer {
+  size_t alloc_size, tuple_size;
+  std::unique_ptr<Buffer> current;
+  std::vector<std::unique_ptr<Buffer>> old_buffers;
+
   ThreadLocalBuffer(size_t alloc_size, size_t tuple_size)
       : alloc_size(alloc_size), tuple_size(tuple_size) {
       current = allocBuffer(alloc_size);
   }
 
   std::unique_ptr<Buffer> allocBuffer(size_t size) {
-    // Allocate (sizeof(Buffer) + size) raw memory
-    char* mem = new char[sizeof(Buffer) + size];
-
-    // Placement-new → construct Buffer in allocated space
+    void* mem = ::operator new(sizeof(Buffer) + size, std::align_val_t(alignof(Buffer)));
     auto* buf = new (mem) Buffer();
-
     return std::unique_ptr<Buffer>(buf);
 }
 
-  // Allocate space for new tuple
   char* storeTuple() {
-    if (current->bytes_used + tuple_size > sizeof(Buffer) + alloc_size) [[unlikely]] {
-        current->finalize(tuple_size);
-        old_buffers.push_back(std::move(current));
-        current = allocBuffer(alloc_size *= 2);
-    }
-    return current->alloc(tuple_size);
-}
+    assert(current->bytes_used  <= sizeof(Buffer) + alloc_size);
+    if (current->bytes_used + tuple_size > alloc_size + sizeof(Buffer)) [[unlikely]] {
+        
+          current->finalize(tuple_size);
+          old_buffers.push_back(std::move(current));
+          current = allocBuffer(alloc_size *= 2);
+      }
+      return current->alloc(tuple_size, alignof(std::tuple<int, double, double>));
+  }
 
-  // Finalize current buffer → when parallel work is done
   void finalize() {
       if (current) {
           current->finalize(tuple_size);
@@ -149,38 +153,32 @@ struct ThreadLocalBuffer {
       }
   }
 
-  // Access finalized buffers
   const std::vector<std::unique_ptr<Buffer>>& buffers() const { return old_buffers; }
 };
 
 
 
-// Parallel Tuple Buffer for operator → one ThreadLocalBuffer per thread
 template <typename TupleFormat>
 class ParallelTupleBuffer {
-    // For each thread → a ThreadLocalBuffer
     enumerable_thread_specific<ThreadLocalBuffer> locals;
 
 public:
-    // Constructor → tuple size is sizeof(TupleFormat)
     ParallelTupleBuffer(size_t alloc_size = 64 * 1024, size_t tuple_size = sizeof(TupleFormat))
         : locals([=]() { return ThreadLocalBuffer(alloc_size, tuple_size); }) {}
 
-    // Get the current thread's local buffer
     ThreadLocalBuffer& local() {
         return locals.local();
     }
 
-    // Finalize → called after parallel phase to mark buffers as done
     void finalize() {
         for (auto& buffer : locals)
             buffer.finalize();
     }
 
-    // Iterators → range-based for use
     auto begin() { return locals.begin(); }
     auto end() { return locals.end(); }
 };
+
 
 
 

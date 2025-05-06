@@ -33,7 +33,8 @@ tupleBuffer36.finalize();
 unordered_multimap<tuple<int32_t>, tuple<double, double>> joinHT28;
 for (auto& buf : tupleBuffer36) {
     for (auto& block : buf.buffers()) {
-        auto* tuples = (std::tuple<int32_t, double, double>*)block.get();
+        char* base = reinterpret_cast<char*>(block.get()) + sizeof(hpqp::Buffer);
+        auto* tuples = reinterpret_cast<std::tuple<int32_t, double, double>*>(base);
         for (size_t i = 0; i < block->count; ++i) {
             joinHT28.insert(std::make_pair(std::make_tuple(std::get<0>(tuples[i])), std::make_tuple(std::get<1>(tuples[i]), std::get<2>(tuples[i]))));
         }
@@ -43,7 +44,7 @@ parallel_for(4, BlockedRange { 0, db.part.tupleCount }, [&](BlockedRange r) { //
     for (size_t tid39 = r.begin; tid39 < r.end; ++tid39) { // 41; p2c::Scan::produce(const p2c::IUSet&, p2c::ConsumerFn, p2c::MorselInitFn)::<lambda()>
         int32_t p_partkey1 = db.part.p_partkey[tid39];
         std::string_view p_type5 = db.part.p_type[tid39];
-        for (auto range = joinHT28.equal_range({ p_partkey1 }); range.first != range.second; range.first++) { // 83; p2c::InnerJoin::produce(const p2c::IUSet&, p2c::ConsumerFn, p2c::MorselInitFn)::<lambda()>
+        for (auto range = joinHT28.equal_range({ p_partkey1 }); range.first != range.second; range.first++) { // 86; p2c::InnerJoin::produce(const p2c::IUSet&, p2c::ConsumerFn, p2c::MorselInitFn)::<lambda()>
             double l_extendedprice15 = get<0>(range.first->second);
             double l_discount16 = get<1>(range.first->second);
             { // 26; p2c::Map::produce(const p2c::IUSet&, p2c::ConsumerFn, p2c::MorselInitFn)::<lambda()>

@@ -51,7 +51,7 @@ struct InnerJoin : public HashJoin {
             fmt::print("auto& {} = {}.local();\n", localBufVar, tupleBufVar);
         } );
 
-            // Finalize tuple buffer
+             // Finalize tuple buffer
         fmt::print("{}.finalize();\n", tupleBufVar);
 
         // Build hash table
@@ -60,7 +60,9 @@ struct InnerJoin : public HashJoin {
 
         fmt::print("for (auto& buf : {}) {{\n", tupleBufVar);
         fmt::print("for (auto& block : buf.buffers()) {{\n");
-        fmt::print("auto* tuples = (std::tuple<{}, {}>*)block.get();\n", formatTypes(leftKeyIUs), formatTypes(leftPayloadIUs.v));
+        fmt::print("char* base = reinterpret_cast<char*>(block.get()) + sizeof(hpqp::Buffer);\n");
+        fmt::print("auto* tuples = reinterpret_cast<std::tuple<{}, {}>*>(base);\n", formatTypes(leftKeyIUs), formatTypes(leftPayloadIUs.v));
+
         fmt::print("for (size_t i = 0; i < block->count; ++i) {{\n");
         fmt::print("{}.insert(std::make_pair(std::make_tuple(std::get<0>(tuples[i])), std::make_tuple(", ht.varname);
 
@@ -75,6 +77,7 @@ struct InnerJoin : public HashJoin {
 
         
         fmt::print("}}}}}}\n");
+
         
 
         // probe hash table
