@@ -28,14 +28,54 @@ struct InnerJoin : public HashJoin {
         IUSet leftPayloadIUs =
             leftRequiredIUs - IUSet(leftKeyIUs);  // these we need to store in hash table as payload
 
-        // build hash table
-        fmt::print("unordered_multimap<tuple<{}>, tuple<{}>> {};\n", formatTypes(leftKeyIUs),
-                   formatTypes(leftPayloadIUs.v), ht.varname);
-        left->produce(leftRequiredIUs, [&]() {
-            // insert tuple into hash table
-            fmt::print("{}.insert({{{{{}}}, {{{}}}}});\n", ht.varname, formatVarnames(leftKeyIUs),
-                       formatVarnames(leftPayloadIUs.v));
-        },init);
+        auto tupleBufVar = genVar("tupleBuffer");
+        auto localBufVar = genVar("localBuf");
+
+        // Prepare tuple buffer
+        fmt::print("ParallelTupleBuffer<std::tuple<{}, {}>> {};\n", 
+            formatTypes(leftKeyIUs), formatTypes(leftPayloadIUs.v),
+            tupleBufVar);
+
+        
+           // Left side → produce and store tuples
+    left->produce(leftRequiredIUs, [&]() {
+        // Allocate raw memory slot from local buffer
+        fmt::print("auto* raw = {}.storeTuple();\n", localBufVar);
+
+        // Placement new → construct tuple in-place (safe + correct!)
+        fmt::print("new (raw) std::tuple<{}, {}>({}, {});\n",
+                   formatTypes(leftKeyIUs), formatTypes(leftPayloadIUs.v),
+                   formatVarnames(leftKeyIUs), formatVarnames(leftPayloadIUs.v));
+
+    }, [&]() {
+            fmt::print("auto& {} = {}.local();\n", localBufVar, tupleBufVar);
+        } );
+
+            // Finalize tuple buffer
+        fmt::print("{}.finalize();\n", tupleBufVar);
+
+        // Build hash table
+        fmt::print("unordered_multimap<tuple<{}>, tuple<{}>> {};\n",
+            formatTypes(leftKeyIUs), formatTypes(leftPayloadIUs.v), ht.varname);
+
+        fmt::print("for (auto& buf : {}) {{\n", tupleBufVar);
+        fmt::print("for (auto& block : buf.buffers()) {{\n");
+        fmt::print("auto* tuples = (std::tuple<{}, {}>*)block.get();\n", formatTypes(leftKeyIUs), formatTypes(leftPayloadIUs.v));
+        fmt::print("for (size_t i = 0; i < block->count; ++i) {{\n");
+        fmt::print("{}.insert(std::make_pair(std::make_tuple(std::get<0>(tuples[i])), std::make_tuple(", ht.varname);
+
+        for (size_t p = 0; p < leftPayloadIUs.v.size(); p++) {
+            if (p != 0) fmt::print(", ");
+            fmt::print("std::get<{}>(tuples[i])", 1 + p);
+        }
+
+        fmt::print(")));\n");
+
+
+
+        
+        fmt::print("}}}}}}\n");
+        
 
         // probe hash table
         right->produce(rightRequiredIUs, [&]() {
