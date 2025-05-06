@@ -60,7 +60,7 @@ struct InnerJoin : public HashJoin {
 
         fmt::print("for (auto& buf : {}) {{\n", tupleBufVar);
         fmt::print("for (auto& block : buf.buffers()) {{\n");
-        fmt::print("char* base = reinterpret_cast<char*>(block.get()) + sizeof(hpqp::Buffer);\n");
+        fmt::print("char* base = reinterpret_cast<char*>(block.get()) + sizeof(hpqp::Buffer<std::tuple<int32_t, double, double>>);\n");
         fmt::print("auto* tuples = reinterpret_cast<std::tuple<{}, {}>*>(base);\n", formatTypes(leftKeyIUs), formatTypes(leftPayloadIUs.v));
 
         fmt::print("for (size_t i = 0; i < block->count; ++i) {{\n");
