@@ -55,7 +55,7 @@ class AssertTupleSink : public TupleSink {
     /// generate code to check the values.
     /// not the prettiest thing, since it requires us to generate
     /// the expected output into the binary.
-    std::string expectedVarPrefix = genVar("resultAssert");
+    std::string expectedVarPrefix = "resultAssert";
     fmt::print("unsigned {}_idx = 0;\n", expectedVarPrefix);
     if (expectedValues.empty()) { // could not fetch results from umbra
       op->produce(IUSet(ius), [&]() {
@@ -70,7 +70,7 @@ class AssertTupleSink : public TupleSink {
       auto exp = expectedValues.find(name);
       if (exp == expectedValues.end()) { throw std::runtime_error("IU not found in expected values: " + name); }
       auto& vals = exp->second;
-      fmt::print("std::vector<{}> {}_{} = {{{{", tname(iu->type), expectedVarPrefix, iu->name);
+      fmt::print("std::vector<{}> {}_{} = {{{{", tname(iu->type), expectedVarPrefix, iu->varname);
       for (size_t i = 0; i < vals.size(); i++) {
         switch(iu->type) {
           case Type::String: fmt::print("\"{}\"", vals[i]); break;
@@ -85,19 +85,19 @@ class AssertTupleSink : public TupleSink {
     if (printAssertions) {
       fmt::print("std::cout << \"expected == actual: \"  << std::endl;\n");
     }
-    fmt::print(R"(if (db.lineitem.tupleCount != 6001215) {{ std::cerr << "Skipping result check on larger scale factors" << std::endl; }} )");
+    fmt::print(R"(if (db.lineitem.tupleCount != 6001215) {{ std::cout << "Skipping result check on larger scale factors" << std::endl; }} )");
     op->produce(IUSet(ius), [&]() {
       // only check scale factor 1
       fmt::print("if (db.lineitem.tupleCount != 6001215) {{ continue; }}\n");
       for (IU* iu : ius) {
         if (printAssertions) {
-          fmt::print(R"(std::cout << {}_{}[{}_idx] << " == " << {} << std::endl;)", expectedVarPrefix, iu->name, expectedVarPrefix, iu->varname);
+          fmt::print(R"(std::cout << {}_{}[{}_idx] << " == " << {} << std::endl;)", expectedVarPrefix, iu->varname, expectedVarPrefix, iu->varname);
         }
-        fmt::print("ensure(type_tag<{}>::approx({}_{}[{}_idx], {}));\n", tname(iu->type), expectedVarPrefix, iu->name, expectedVarPrefix, iu->varname);
+        fmt::print("ensure(type_tag<{}>::approx({}_{}[{}_idx], {}));\n", tname(iu->type), expectedVarPrefix, iu->varname, expectedVarPrefix, iu->varname);
       }
       fmt::print("{}_idx++;\n", expectedVarPrefix);
     });
-    fmt::print(R"(if (db.lineitem.tupleCount == 6001215) {{ ensure({0}_idx == {0}_{1}.size()); }} )", expectedVarPrefix, ius[0]->name);
+    fmt::print("ensure({0}_idx == {0}_{1}.size());\n", expectedVarPrefix, ius[0]->varname);
   }
 };
 
