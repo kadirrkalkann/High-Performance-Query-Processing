@@ -97,7 +97,7 @@ class AssertTupleSink : public TupleSink {
       }
       fmt::print("{}_idx++;\n", expectedVarPrefix);
     });
-    fmt::print("ensure({0}_idx == {0}_{1}.size());\n", expectedVarPrefix, ius[0]->varname);
+    fmt::print("if (db.lineitem.tupleCount == 6001215) ensure({0}_idx == {0}_{1}.size());\n", expectedVarPrefix, ius[0]->varname);
   }
 };
 

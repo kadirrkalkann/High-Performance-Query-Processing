@@ -38,9 +38,12 @@ Use `make <query-name>` for end-to-end compilation of a given query. The resulti
 You can inspect the generated code in `queries/gen/<query-name>.cpp`. This can help you with compilation issues or logical issues in your generated code. 
 
 ## Submitting to the leaderboard
-Use `python submit.py <query-name> <data-location>` to measure and submit the runtime for an existing executable. Your time will be visible on the leaderboard website after refreshing the page.
+Use `python3 submit.py <query-name> <data-location>` to measure and submit the runtime for an existing executable. Your time will be visible on the leaderboard website after refreshing the page.
 
 Before submitting, make sure you have added an alias under which you will appear on the leaderboard to this README. For competitive performance, make sure you have compiled the executable with `target=release`.
+
+# Reference implementation
+You can find a reference single-threaded implementation using the standard library on the branch `reference`.
 
 ## Useful links
 - [Course on Moodle](https://www.moodle.tum.de/course/view.php?id=106626)

@@ -10,3 +10,5 @@
 # Info
 - We will parallelize aggregations next week
     - Not all performance numbers will be insightful yet
+
+To submit, create a branch called `week3` before the deadline of `13.05.2025 23:59`.
