@@ -107,53 +107,59 @@ struct GroupBy : public Operator {
       });
   
       // Finalize materialization
-      fmt::print("{}.finalize();\n", tupleBufVar);
-  
-      // Aggregate single-threaded
-      fmt::print("unordered_map<tuple<{}>, tuple<{}>> {};\n",
-          formatTypes(groupKeyIUs.v),
-          formatTypes(resultIUs()),
-          ht.varname);
-  
-      // Aggregation phase
-      fmt::print("for (auto& buf : {}) {{\n", tupleBufVar);
-      fmt::print("for (auto& block : buf.buffers()) {{\n");
-      fmt::print("char* base = reinterpret_cast<char*>(block.get()) + sizeof(hpqp::Buffer<std::tuple<double, double>>);\n");
-      fmt::print("auto* tuples = reinterpret_cast<std::tuple<{}>*>(base);\n", formatTypes(inputIUs().v));
-      fmt::print("for (size_t i = 0; i < block->count; ++i) {{\n");
-  
-      // Group key calculation
-      fmt::print("auto key = std::make_tuple({});\n", formatVarnames(groupKeyIUs.v));
-      fmt::print("auto& input = tuples[i];\n");
-      fmt::print("auto it = {}.find(key);\n", ht.varname);
-  
-      // new group
-      fmt::print("if (it == {}.end()) {{\n", ht.varname);
-      std::vector<std::string> initValues;
-      for (unsigned i = 0; i < aggs.size(); i++) {
-          std::string inputRef = fmt::format("std::get<{}>(input)", i);
-          std::string initVal = aggs[i]->inputIU ? inputRef : aggs[i]->genInitValue();
-          initValues.push_back(initVal);
-      }
-  
-      fmt::print("{}.insert({{key, std::make_tuple({})}});\n", ht.varname, fmt::join(initValues, ", "));
-      fmt::print("}} else {{\n");
-  
-      // existing group → aggregate
-      fmt::print("auto& agg = it->second;\n");
-      for (unsigned i = 0; i < aggs.size(); i++) {
-          std::string inputRef = fmt::format("std::get<{}>(input)", i);
-          std::string updateExpr;
-          if (aggs[i]->inputIU) {
-              updateExpr = fmt::format("{} + {}", fmt::format("std::get<{}>(agg)", i), inputRef);
-          } else {
-              updateExpr = fmt::format("std::get<{}>(agg)", i);
-          }
-          fmt::print("std::get<{}>(agg) = {};\n", i, updateExpr);
-      }
-  
-      fmt::print("}}\n");  // end else
-      fmt::print("}}}}}}\n"); // end loops
+    fmt::print("{}.finalize();\n", tupleBufVar);
+
+    // Define hash table
+    fmt::print("unordered_map<tuple<{}>, tuple<{}>> {};\n",
+        formatTypes(groupKeyIUs.v),
+        formatTypes(resultIUs()),
+        ht.varname);
+
+    // Outer loop: for (auto& buf : tupleBufVar)
+    genBlock(fmt::format("for (auto& buf : {})", tupleBufVar), [&]() {
+
+        // Inner loop: for (auto& block : buf.buffers())
+        genBlock("for (auto& block : buf.buffers())", [&]() {
+
+            fmt::print("char* base = reinterpret_cast<char*>(block.get()) + sizeof(hpqp::Buffer<std::tuple<double, double>>);\n");
+            fmt::print("auto* tuples = reinterpret_cast<std::tuple<{}>*>(base);\n", formatTypes(inputIUs().v));
+
+            // Loop over tuples
+            genBlock("for (size_t i = 0; i < block->count; ++i)", [&]() {
+                fmt::print("auto key = std::make_tuple({});\n", formatVarnames(groupKeyIUs.v));
+                fmt::print("auto& input = tuples[i];\n");
+                fmt::print("auto it = {}.find(key);\n", ht.varname);
+
+                // if (it == ht.end())
+                genBlock(fmt::format("if (it == {}.end())", ht.varname), [&]() {
+                    std::vector<std::string> initValues;
+                    for (unsigned i = 0; i < aggs.size(); i++) {
+                        std::string inputRef = fmt::format("std::get<{}>(input)", i);
+                        std::string initVal = aggs[i]->inputIU ? inputRef : aggs[i]->genInitValue();
+                        initValues.push_back(initVal);
+                    }
+                    fmt::print("{}.insert({{key, std::make_tuple({})}});\n",
+                              ht.varname, fmt::join(initValues, ", "));
+                });
+
+                // else block for updating aggregates
+                genBlock("else", [&]() {
+                    fmt::print("auto& agg = it->second;\n");
+                    for (unsigned i = 0; i < aggs.size(); i++) {
+                        std::string inputRef = fmt::format("std::get<{}>(input)", i);
+                        std::string updateExpr;
+                        if (aggs[i]->inputIU) {
+                            updateExpr = fmt::format("std::get<{}>(agg) + {}", i, inputRef);
+                        } else {
+                            updateExpr = fmt::format("std::get<{}>(agg)", i);  // or keep same
+                        }
+                        fmt::print("std::get<{}>(agg) = {};\n", i, updateExpr);
+                    }
+                });
+            });
+        });
+    });
+
   
       // Emit phase
       genBlock(fmt::format("for (auto& [key, agg] : {})", ht.varname), [&]() {
