@@ -64,9 +64,12 @@ struct InnerJoin : public HashJoin {
             // Begin inner loop: for (auto& block : buf.buffers())
             genBlock("for (auto& block : buf.buffers())", [&]() {
                 
-                fmt::print("char* base = reinterpret_cast<char*>(block.get()) + sizeof(hpqp::Buffer<std::tuple<int32_t, double, double>>);\n");
+                fmt::print("char* base = reinterpret_cast<char*>(block.get()) + sizeof(hpqp::Buffer<std::tuple<{}, {}>>);\n",
+                formatTypes(leftKeyIUs), formatTypes(leftPayloadIUs.v));
+
                 fmt::print("auto* tuples = reinterpret_cast<std::tuple<{}, {}>*>(base);\n",
-                        formatTypes(leftKeyIUs), formatTypes(leftPayloadIUs.v));
+                formatTypes(leftKeyIUs), formatTypes(leftPayloadIUs.v));
+
                 
                 // Loop over each tuple in the block
                 genBlock("for (size_t i = 0; i < block->count; ++i)", [&]() {
