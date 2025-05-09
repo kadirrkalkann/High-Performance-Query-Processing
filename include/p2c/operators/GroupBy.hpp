@@ -86,25 +86,26 @@ struct GroupBy : public Operator {
     IUSet availableIUs() override { return groupKeyIUs | IUSet(resultIUs()); }
 
     void produce(const IUSet& required, ConsumerFn consume, MorselInitFn init) override {
-      IUSet requiredIUs =  inputIUs() | groupKeyIUs ;
+      std::vector<IU*> orderedIUs;
+      for (IU* iu : groupKeyIUs.v) orderedIUs.push_back(iu);
+      for (IU* iu : inputIUs().v)  orderedIUs.push_back(iu);
+
+      // Still add them to IUSet for dependency tracking
+      IUSet requiredIUs;
+      for (IU* iu : orderedIUs) requiredIUs.add(iu);
   
       // Create tuple buffer → for materialization phase (flattened → only payload!)
       auto tupleBufVar = genVar("tupleBuffer");
       auto localBufVar = genVar("localBuf");
   
-      fmt::print("ParallelTupleBuffer<std::tuple<{}, {}>> {};\n",
-        formatTypes(groupKeyIUs.v),
-        formatTypes(inputIUs().v),
-        tupleBufVar);
-
-    // Materialize group keys + input IUs
+      fmt::print("ParallelTupleBuffer<std::tuple<{}>> {};\n",
+        formatTypes(orderedIUs), tupleBufVar);
+    
     input->produce(requiredIUs, [&]() {
         fmt::print("auto* raw = {}.storeTuple();\n", localBufVar);
-        fmt::print("new (raw) std::tuple<{}, {}>({}, {});\n",
-            formatTypes(groupKeyIUs.v),
-            formatTypes(inputIUs().v),
-            formatVarnames(groupKeyIUs.v),
-            formatVarnames(inputIUs().v));
+        fmt::print("new (raw) std::tuple<{}>({});\n",
+            formatTypes(orderedIUs),
+            formatVarnames(orderedIUs));
     }, [&]() {
         fmt::print("auto& {} = {}.local();\n", localBufVar, tupleBufVar);
     });
@@ -130,45 +131,93 @@ struct GroupBy : public Operator {
         
             
 
-                auto tupleType = fmt::format("std::tuple<{}, {}>", formatTypes(groupKeyIUs.v), formatTypes(inputIUs().v));
+                std::string tupleType;
+                if (groupKeyIUs.v.empty())
+                    tupleType = fmt::format("std::tuple<{}>", formatTypes(inputIUs().v));
+                else if (inputIUs().v.empty())
+                    tupleType = fmt::format("std::tuple<{}>", formatTypes(groupKeyIUs.v));
+                else
+                    tupleType = fmt::format("std::tuple<{}, {}>", formatTypes(groupKeyIUs.v), formatTypes(inputIUs().v));
+          
                 fmt::print("char* base = reinterpret_cast<char*>(block.get()) + sizeof(hpqp::Buffer<{}>);\n", tupleType);
                 fmt::print("auto* tuples = reinterpret_cast<{}*>(base);\n", tupleType);
 
-                auto key = std::make_tuple(std::get<0>(input), std::get<1>(input));
+                
                 
 
             // Loop over tuples
             genBlock("for (size_t i = 0; i < block->count; ++i)", [&]() {
-                fmt::print("auto key = std::make_tuple({});\n", formatVarnames(groupKeyIUs.v));
-                fmt::print("auto& input = tuples[i];\n");
+
+              fmt::print("auto& input = tuples[i];\n");
+
+                // Build key from input tuple (first N elements)
+                std::vector<std::string> keyElems;
+                for (size_t i = 0; i < groupKeyIUs.v.size(); i++)
+                    keyElems.push_back(fmt::format("std::get<{}>(input)", i));
+                fmt::print("auto key = std::make_tuple({});\n", fmt::join(keyElems, ", "));
+
                 fmt::print("auto it = {}.find(key);\n", ht.varname);
+                
 
                 // if (it == ht.end())
                 genBlock(fmt::format("if (it == {}.end())", ht.varname), [&]() {
-                    std::vector<std::string> initValues;
-                    for (unsigned i = 0; i < aggs.size(); i++) {
-                        std::string inputRef = fmt::format("std::get<{}>(input)", i);
-                        std::string initVal = aggs[i]->inputIU ? inputRef : aggs[i]->genInitValue();
-                        initValues.push_back(initVal);
-                    }
-                    fmt::print("{}.insert({{key, std::make_tuple({})}});\n",
-                              ht.varname, fmt::join(initValues, ", "));
-                });
+                  std::vector<std::string> initValues;
+                  unsigned tupleOffset = groupKeyIUs.size();  // keys come first
+
+                  for (unsigned i = 0; i < aggs.size(); i++) {
+                      auto& agg = aggs[i];
+                      if (agg->inputIU) {
+                          // Find its position in requiredIUs (after the group keys)
+                          int fieldIndex = -1;
+                          for (size_t j = 0; j < inputIUs().v.size(); j++) {
+                              if (inputIUs().v[j] == agg->inputIU) {
+                                  fieldIndex = static_cast<int>(groupKeyIUs.size() + j);
+                                  break;
+                              }
+                          }
+                          if (fieldIndex == -1)
+                              throw std::runtime_error("Could not find aggregate IU in input tuple.");
+                          initValues.push_back(fmt::format("std::get<{}>(input)", fieldIndex));
+                      } else {
+                          // No input → COUNT() or other constant-init aggregates
+                          initValues.push_back(agg->genInitValue());
+                      }
+                  }
+
+                  fmt::print("{}.insert({{key, std::make_tuple({})}});\n",
+                            ht.varname, fmt::join(initValues, ", "));
+              });
+              
 
                 // else block for updating aggregates
                 genBlock("else", [&]() {
-                    fmt::print("auto& agg = it->second;\n");
-                    for (unsigned i = 0; i < aggs.size(); i++) {
-                        std::string inputRef = fmt::format("std::get<{}>(input)", i);
-                        std::string updateExpr;
-                        if (aggs[i]->inputIU) {
-                            updateExpr = fmt::format("std::get<{}>(agg) + {}", i, inputRef);
-                        } else {
-                            updateExpr = fmt::format("std::get<{}>(agg)", i);  // or keep same
-                        }
-                        fmt::print("std::get<{}>(agg) = {};\n", i, updateExpr);
-                    }
-                });
+                  fmt::print("auto& agg = it->second;\n");
+                  for (unsigned i = 0; i < aggs.size(); i++) {
+                      auto& agg = aggs[i];
+                      std::string updateExpr;
+              
+                      if (agg->inputIU) {
+                          // Find the correct index in the tuple buffer (after keys)
+                          int fieldIndex = -1;
+                          for (size_t j = 0; j < inputIUs().v.size(); j++) {
+                              if (inputIUs().v[j] == agg->inputIU) {
+                                  fieldIndex = static_cast<int>(groupKeyIUs.size() + j);
+                                  break;
+                              }
+                          }
+                          if (fieldIndex == -1)
+                              throw std::runtime_error("Aggregate IU not found in input tuple");
+              
+                          updateExpr = fmt::format("std::get<{}>(agg) + std::get<{}>(input)", i, fieldIndex);
+                      } else {
+                          // COUNT or other aggregates with no input
+                          updateExpr = agg->genUpdate(fmt::format("std::get<{}>(agg)", i));
+                      }
+              
+                      fmt::print("std::get<{}>(agg) = {};\n", i, updateExpr);
+                  }
+              });
+              
             });
         });
     });
