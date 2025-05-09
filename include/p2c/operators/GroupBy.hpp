@@ -86,25 +86,28 @@ struct GroupBy : public Operator {
     IUSet availableIUs() override { return groupKeyIUs | IUSet(resultIUs()); }
 
     void produce(const IUSet& required, ConsumerFn consume, MorselInitFn init) override {
-      IUSet requiredIUs = groupKeyIUs | inputIUs();
+      IUSet requiredIUs =  inputIUs() | groupKeyIUs ;
   
       // Create tuple buffer → for materialization phase (flattened → only payload!)
       auto tupleBufVar = genVar("tupleBuffer");
       auto localBufVar = genVar("localBuf");
   
-      fmt::print("ParallelTupleBuffer<std::tuple<{}>> {};\n",
-          formatTypes(inputIUs().v),
-          tupleBufVar);
-  
-      // Materialize input tuples
-      input->produce(requiredIUs, [&]() {
-          fmt::print("auto* raw = {}.storeTuple();\n", localBufVar);
-          fmt::print("new (raw) std::tuple<{}>({});\n",
-              formatTypes(inputIUs().v),
-              formatVarnames(inputIUs().v));
-      }, [&]() {
-          fmt::print("auto& {} = {}.local();\n", localBufVar, tupleBufVar);
-      });
+      fmt::print("ParallelTupleBuffer<std::tuple<{}, {}>> {};\n",
+        formatTypes(groupKeyIUs.v),
+        formatTypes(inputIUs().v),
+        tupleBufVar);
+
+    // Materialize group keys + input IUs
+    input->produce(requiredIUs, [&]() {
+        fmt::print("auto* raw = {}.storeTuple();\n", localBufVar);
+        fmt::print("new (raw) std::tuple<{}, {}>({}, {});\n",
+            formatTypes(groupKeyIUs.v),
+            formatTypes(inputIUs().v),
+            formatVarnames(groupKeyIUs.v),
+            formatVarnames(inputIUs().v));
+    }, [&]() {
+        fmt::print("auto& {} = {}.local();\n", localBufVar, tupleBufVar);
+    });
   
       // Finalize materialization
     fmt::print("{}.finalize();\n", tupleBufVar);
@@ -121,8 +124,18 @@ struct GroupBy : public Operator {
         // Inner loop: for (auto& block : buf.buffers())
         genBlock("for (auto& block : buf.buffers())", [&]() {
 
-            fmt::print("char* base = reinterpret_cast<char*>(block.get()) + sizeof(hpqp::Buffer<std::tuple<double, double>>);\n");
-            fmt::print("auto* tuples = reinterpret_cast<std::tuple<{}>*>(base);\n", formatTypes(inputIUs().v));
+            
+            
+              
+        
+            
+
+                auto tupleType = fmt::format("std::tuple<{}, {}>", formatTypes(groupKeyIUs.v), formatTypes(inputIUs().v));
+                fmt::print("char* base = reinterpret_cast<char*>(block.get()) + sizeof(hpqp::Buffer<{}>);\n", tupleType);
+                fmt::print("auto* tuples = reinterpret_cast<{}*>(base);\n", tupleType);
+
+                auto key = std::make_tuple(std::get<0>(input), std::get<1>(input));
+                
 
             // Loop over tuples
             genBlock("for (size_t i = 0; i < block->count; ++i)", [&]() {
