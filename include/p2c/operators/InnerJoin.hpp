@@ -38,45 +38,50 @@ struct InnerJoin : public HashJoin {
 
         
            // Left side → produce and store tuples
-    left->produce(leftRequiredIUs, [&]() {
-        // Allocate raw memory slot from local buffer
-        fmt::print("auto* raw = {}.storeTuple();\n", localBufVar);
+        left->produce(leftRequiredIUs, [&]() {
+            // Allocate raw memory slot from local buffer
+            fmt::print("auto* raw = {}.storeTuple();\n", localBufVar);
 
-        // Placement new → construct tuple in-place (safe + correct!)
-        fmt::print("new (raw) std::tuple<{}, {}>({}, {});\n",
-                   formatTypes(leftKeyIUs), formatTypes(leftPayloadIUs.v),
-                   formatVarnames(leftKeyIUs), formatVarnames(leftPayloadIUs.v));
+            // Placement new → construct tuple in-place (safe + correct!)
+            fmt::print("new (raw) std::tuple<{}, {}>({}, {});\n",
+                    formatTypes(leftKeyIUs), formatTypes(leftPayloadIUs.v),
+                    formatVarnames(leftKeyIUs), formatVarnames(leftPayloadIUs.v));
 
-    }, [&]() {
-            fmt::print("auto& {} = {}.local();\n", localBufVar, tupleBufVar);
-        } );
+        }, [&]() {
+                fmt::print("auto& {} = {}.local();\n", localBufVar, tupleBufVar);
+            } );
 
-             // Finalize tuple buffer
+           // Finalize tuple buffer
         fmt::print("{}.finalize();\n", tupleBufVar);
 
         // Build hash table
         fmt::print("unordered_multimap<tuple<{}>, tuple<{}>> {};\n",
             formatTypes(leftKeyIUs), formatTypes(leftPayloadIUs.v), ht.varname);
 
-        fmt::print("for (auto& buf : {}) {{\n", tupleBufVar);
-        fmt::print("for (auto& block : buf.buffers()) {{\n");
-        fmt::print("char* base = reinterpret_cast<char*>(block.get()) + sizeof(hpqp::Buffer<std::tuple<int32_t, double, double>>);\n");
-        fmt::print("auto* tuples = reinterpret_cast<std::tuple<{}, {}>*>(base);\n", formatTypes(leftKeyIUs), formatTypes(leftPayloadIUs.v));
+        // Begin outer loop: for (auto& buf : tupleBufVar)
+        genBlock(fmt::format("for (auto& buf : {})", tupleBufVar), [&]() {
+            
+            // Begin inner loop: for (auto& block : buf.buffers())
+            genBlock("for (auto& block : buf.buffers())", [&]() {
+                
+                fmt::print("char* base = reinterpret_cast<char*>(block.get()) + sizeof(hpqp::Buffer<std::tuple<int32_t, double, double>>);\n");
+                fmt::print("auto* tuples = reinterpret_cast<std::tuple<{}, {}>*>(base);\n",
+                        formatTypes(leftKeyIUs), formatTypes(leftPayloadIUs.v));
+                
+                // Loop over each tuple in the block
+                genBlock("for (size_t i = 0; i < block->count; ++i)", [&]() {
+                    fmt::print("{}.insert(std::make_pair(std::make_tuple(std::get<0>(tuples[i])), std::make_tuple(",
+                            ht.varname);
+                    
+                    for (size_t p = 0; p < leftPayloadIUs.v.size(); p++) {
+                        if (p != 0) fmt::print(", ");
+                        fmt::print("std::get<{}>(tuples[i])", 1 + p);
+                    }
 
-        fmt::print("for (size_t i = 0; i < block->count; ++i) {{\n");
-        fmt::print("{}.insert(std::make_pair(std::make_tuple(std::get<0>(tuples[i])), std::make_tuple(", ht.varname);
-
-        for (size_t p = 0; p < leftPayloadIUs.v.size(); p++) {
-            if (p != 0) fmt::print(", ");
-            fmt::print("std::get<{}>(tuples[i])", 1 + p);
-        }
-
-        fmt::print(")));\n");
-
-
-
-        
-        fmt::print("}}}}}}\n");
+                    fmt::print(")));\n");
+                });
+            });
+        });
 
         
 
