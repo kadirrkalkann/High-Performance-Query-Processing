@@ -50,6 +50,7 @@ struct LeftAntiJoin : public HashJoin {
                    formatTypes(leftKeyIUs), formatTypes(leftPayloadIUs.v), ht.varname);
     
         genBlock(fmt::format("for (auto& buf : {})", tupleBufVar), [&]() {
+            
             genBlock("for (auto& block : buf.buffers())", [&]() {
                 fmt::print("char* base = reinterpret_cast<char*>(block.get()) + sizeof(hpqp::Buffer<std::tuple<{}, {}>>);\n",
                            formatTypes(leftKeyIUs), formatTypes(leftPayloadIUs.v));
@@ -72,8 +73,17 @@ struct LeftAntiJoin : public HashJoin {
         });
     
         right->produce(rightRequiredIUs, [&]() {
-            genBlock(fmt::format("for (auto range = {}.equal_range({{}}); range.first!=range.second; range.first++)",
+            genBlock(fmt::format("for (auto range = {}.equal_range({{{}}}); range.first!=range.second; range.first++)",
                                  ht.varname, formatVarnames(rightKeyIUs)), [&]() {
+
+                unsigned countP = 0;
+                for (IU* iu : leftPayloadIUs)
+                    provideIU(iu, fmt::format("get<{}>(range.first->second)", countP++));
+                for (unsigned i = 0; i < leftKeyIUs.size(); i++) {
+                    IU* iu = leftKeyIUs[i];
+                    if (required.contains(iu))
+                        provideIU(iu, fmt::format("get<{}>(range.first->first)", i));
+                }
                 if (joinCond) {
                     genBlock(fmt::format("if ({})", joinCond->compile()), [&]() {
                         fmt::print("get<{}>(range.first->second) = true;\n", leftPayloadIUs.size());
@@ -83,24 +93,38 @@ struct LeftAntiJoin : public HashJoin {
                 }
             });
         }, init);
+
+
+        // Create indexable vector from hash table
+        fmt::print("std::vector<std::pair<decltype({}.begin()->first), decltype({}.begin()->second)>> entriesVec({}.begin(), {}.end());\n",
+            ht.varname, ht.varname, ht.varname, ht.varname);
+
+        // Emit parallel for
+        genBlock(fmt::format("parallel_for({}, BlockedRange{{0, entriesVec.size()}}, [&](BlockedRange r)", 4), [&]() {
+        init(); // morsel init inside thread
+        auto iVar = genVar("i");
+        genBlock(fmt::format("for (size_t {} = r.begin; {} < r.end; ++{})", iVar, iVar, iVar), [&]() {
+        fmt::print("auto& entry = entriesVec[{}];\n", iVar);
+        genBlock(fmt::format("if (!get<{}>(entry.second))", leftPayloadIUs.size()), [&]() {
+            unsigned count = 0;
+            for (IU* iu : leftPayloadIUs)
+                provideIU(iu, fmt::format("get<{}>(entry.second)", count++));
+            
+            for (unsigned i = 0; i < leftKeyIUs.size(); i++) {
+                IU* iu = leftKeyIUs[i];
+                if (required.contains(iu))
+                    provideIU(iu, fmt::format("get<{}>(entry.first)", i));
+            }
+
+            consume();
+        });
+        });
+        });
+        fmt::print(");\n");
+
     
-        fmt::print("for (auto& entry : {}) {{\n", ht.varname);
-        fmt::print("if (!get<{}>(entry.second)) {{\n", leftPayloadIUs.size());
-    
-        unsigned countP = 0;
-        for (IU* iu : leftPayloadIUs)
-            provideIU(iu, fmt::format("get<{}>(entry.second)", countP++));
-    
-        for (unsigned i = 0; i < leftKeyIUs.size(); i++) {
-            IU* iu = leftKeyIUs[i];
-            if (required.contains(iu))
-                provideIU(iu, fmt::format("get<{}>(entry.first)", i));
-        }
-    
-        consume();
-    
-        fmt::print("}}\n");
-        fmt::print("}}\n");
+        
+        
     }
     
     

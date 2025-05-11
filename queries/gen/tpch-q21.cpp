@@ -71,10 +71,10 @@ parallel_for(4, BlockedRange { 0, db.lineitem.tupleCount }, [&](BlockedRange r) 
 tupleBuffer86.finalize();
 unordered_multimap<tuple<int64_t>, tuple<std::string_view, int32_t, bool>> joinHT70;
 for (auto& buf : tupleBuffer86) { // 52; virtual void p2c::LeftAntiJoin::produce(const p2c::IUSet&, p2c::ConsumerFn, p2c::MorselInitFn)
-    for (auto& block : buf.buffers()) { // 53; p2c::LeftAntiJoin::produce(const p2c::IUSet&, p2c::ConsumerFn, p2c::MorselInitFn)::<lambda()>
+    for (auto& block : buf.buffers()) { // 54; p2c::LeftAntiJoin::produce(const p2c::IUSet&, p2c::ConsumerFn, p2c::MorselInitFn)::<lambda()>
         char* base = reinterpret_cast<char*>(block.get()) + sizeof(hpqp::Buffer<std::tuple<int64_t, std::string_view, int32_t>>);
         auto* tuples = reinterpret_cast<std::tuple<int64_t, std::string_view, int32_t>*>(base);
-        for (size_t i = 0; i < block->count; ++i) { // 58; p2c::LeftAntiJoin::produce(const p2c::IUSet&, p2c::ConsumerFn, p2c::MorselInitFn)::<lambda()>::<lambda()>
+        for (size_t i = 0; i < block->count; ++i) { // 59; p2c::LeftAntiJoin::produce(const p2c::IUSet&, p2c::ConsumerFn, p2c::MorselInitFn)::<lambda()>::<lambda()>
             joinHT70.insert(std::make_pair(std::make_tuple(std::get<0>(tuples[i])), std::make_tuple(std::get<1>(tuples[i]), std::get<2>(tuples[i]), false)));
         }
     }
@@ -89,8 +89,11 @@ parallel_for(4, BlockedRange { 0, db.lineitem.tupleCount }, [&](BlockedRange r) 
         { // 26; p2c::Map::produce(const p2c::IUSet&, p2c::ConsumerFn, p2c::MorselInitFn)::<lambda()>
             bool computedIU143 = std::greater()(l_receiptdate39, l_commitdate38);
             if (computedIU143) { // 24; p2c::Selection::produce(const p2c::IUSet&, p2c::ConsumerFn, p2c::MorselInitFn)::<lambda()>
-                for (auto range = joinHT70.equal_range({}); range.first != range.second; range.first++) { // 75; p2c::LeftAntiJoin::produce(const p2c::IUSet&, p2c::ConsumerFn, p2c::MorselInitFn)::<lambda()>
-                    if (std::not_equal_to()(l_suppkey29, l_suppkey46)) { // 78; p2c::LeftAntiJoin::produce(const p2c::IUSet&, p2c::ConsumerFn, p2c::MorselInitFn)::<lambda()>::<lambda()>
+                for (auto range = joinHT70.equal_range({ l_orderkey27 }); range.first != range.second; range.first++) { // 76; p2c::LeftAntiJoin::produce(const p2c::IUSet&, p2c::ConsumerFn, p2c::MorselInitFn)::<lambda()>
+                    std::string_view s_name62 = get<0>(range.first->second);
+                    int32_t l_suppkey46 = get<1>(range.first->second);
+                    int64_t l_orderkey44 = get<0>(range.first->first);
+                    if (std::not_equal_to()(l_suppkey29, l_suppkey46)) { // 88; p2c::LeftAntiJoin::produce(const p2c::IUSet&, p2c::ConsumerFn, p2c::MorselInitFn)::<lambda()>::<lambda()>
                         get<2>(range.first->second) = true;
                     }
                 }
@@ -98,15 +101,20 @@ parallel_for(4, BlockedRange { 0, db.lineitem.tupleCount }, [&](BlockedRange r) 
         }
     }
 });
-for (auto& entry : joinHT70) {
-    if (!get<2>(entry.second)) {
-        std::string_view s_name62 = get<0>(entry.second);
-        int32_t l_suppkey46 = get<1>(entry.second);
-        int64_t l_orderkey44 = get<0>(entry.first);
-        auto* raw = localBuf85.storeTuple();
-        new (raw) std::tuple<int64_t, std::string_view, int32_t>(l_orderkey44, s_name62, l_suppkey46);
+std::vector<std::pair<decltype(joinHT70.begin()->first), decltype(joinHT70.begin()->second)>> entriesVec(joinHT70.begin(), joinHT70.end());
+parallel_for(4, BlockedRange { 0, entriesVec.size() }, [&](BlockedRange r) { // 103; virtual void p2c::LeftAntiJoin::produce(const p2c::IUSet&, p2c::ConsumerFn, p2c::MorselInitFn)
+    auto& localBuf85 = tupleBuffer84.local();
+    for (size_t i93 = r.begin; i93 < r.end; ++i93) { // 106; p2c::LeftAntiJoin::produce(const p2c::IUSet&, p2c::ConsumerFn, p2c::MorselInitFn)::<lambda()>
+        auto& entry = entriesVec[i93];
+        if (!get<2>(entry.second)) { // 108; p2c::LeftAntiJoin::produce(const p2c::IUSet&, p2c::ConsumerFn, p2c::MorselInitFn)::<lambda()>::<lambda()>
+            std::string_view s_name62 = get<0>(entry.second);
+            int32_t l_suppkey46 = get<1>(entry.second);
+            int64_t l_orderkey44 = get<0>(entry.first);
+            auto* raw = localBuf85.storeTuple();
+            new (raw) std::tuple<int64_t, std::string_view, int32_t>(l_orderkey44, s_name62, l_suppkey46);
+        }
     }
-}
+});
 tupleBuffer84.finalize();
 unordered_multimap<tuple<int64_t>, tuple<std::string_view, int32_t>> joinHT72;
 for (auto& buf : tupleBuffer84) { // 62; virtual void p2c::InnerJoin::produce(const p2c::IUSet&, p2c::ConsumerFn, p2c::MorselInitFn)
@@ -120,9 +128,9 @@ for (auto& buf : tupleBuffer84) { // 62; virtual void p2c::InnerJoin::produce(co
 }
 parallel_for(4, BlockedRange { 0, db.orders.tupleCount }, [&](BlockedRange r) { // 38; virtual void p2c::Scan::produce(const p2c::IUSet&, p2c::ConsumerFn, p2c::MorselInitFn)
     auto& localBuf83 = tupleBuffer82.local();
-    for (size_t tid93 = r.begin; tid93 < r.end; ++tid93) { // 41; p2c::Scan::produce(const p2c::IUSet&, p2c::ConsumerFn, p2c::MorselInitFn)::<lambda()>
-        int64_t o_orderkey17 = db.orders.o_orderkey[tid93];
-        char o_orderstatus19 = db.orders.o_orderstatus[tid93];
+    for (size_t tid94 = r.begin; tid94 < r.end; ++tid94) { // 41; p2c::Scan::produce(const p2c::IUSet&, p2c::ConsumerFn, p2c::MorselInitFn)::<lambda()>
+        int64_t o_orderkey17 = db.orders.o_orderkey[tid94];
+        char o_orderstatus19 = db.orders.o_orderstatus[tid94];
         { // 26; p2c::Map::produce(const p2c::IUSet&, p2c::ConsumerFn, p2c::MorselInitFn)::<lambda()>
             bool computedIU026 = std::equal_to()(o_orderstatus19, 'F');
             if (computedIU026) { // 24; p2c::Selection::produce(const p2c::IUSet&, p2c::ConsumerFn, p2c::MorselInitFn)::<lambda()>
@@ -150,9 +158,9 @@ for (auto& buf : tupleBuffer82) { // 57; virtual void p2c::LeftSemiJoin::produce
 }
 parallel_for(4, BlockedRange { 0, db.lineitem.tupleCount }, [&](BlockedRange r) { // 38; virtual void p2c::Scan::produce(const p2c::IUSet&, p2c::ConsumerFn, p2c::MorselInitFn)
     auto& localBuf81 = tupleBuffer80.local();
-    for (size_t tid94 = r.begin; tid94 < r.end; ++tid94) { // 41; p2c::Scan::produce(const p2c::IUSet&, p2c::ConsumerFn, p2c::MorselInitFn)::<lambda()>
-        int64_t l_orderkey1 = db.lineitem.l_orderkey[tid94];
-        int32_t l_suppkey3 = db.lineitem.l_suppkey[tid94];
+    for (size_t tid95 = r.begin; tid95 < r.end; ++tid95) { // 41; p2c::Scan::produce(const p2c::IUSet&, p2c::ConsumerFn, p2c::MorselInitFn)::<lambda()>
+        int64_t l_orderkey1 = db.lineitem.l_orderkey[tid95];
+        int32_t l_suppkey3 = db.lineitem.l_suppkey[tid95];
         for (auto range = joinHT73.equal_range({ l_orderkey1 }); range.first != range.second; range.first++) { // 80; p2c::LeftSemiJoin::produce(const p2c::IUSet&, p2c::ConsumerFn, p2c::MorselInitFn)::<lambda()>
             if (!get<2>(range.first->second)) {
                 std::string_view s_name62 = get<0>(range.first->second);

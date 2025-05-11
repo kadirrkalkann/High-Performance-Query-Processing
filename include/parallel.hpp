@@ -19,7 +19,7 @@ struct BlockedRange {
 };
 
 void parallel_for(size_t threads, BlockedRange range, const std::function<void(BlockedRange)>& cb) {
-    const size_t total = range.end - range.begin; // how many items to process
+    
     const size_t morsel_size = 100;  // one morsel size
     std::atomic<size_t> next(range.begin);
 
