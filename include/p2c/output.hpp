@@ -96,13 +96,10 @@ class AssertTupleSink : public TupleSink {
         fmt::print("ensure(type_tag<{}>::approx({}_{}[{}_idx], {}));\n", tname(iu->type), expectedVarPrefix, iu->varname, expectedVarPrefix, iu->varname);
       }
       fmt::print("{}_idx++;\n", expectedVarPrefix);
-<<<<<<< HEAD
+
     });
     fmt::print("if (db.lineitem.tupleCount == 6001215) ensure({0}_idx == {0}_{1}.size());\n", expectedVarPrefix, ius[0]->varname);
-=======
-    }, []() {});
-    fmt::print(R"(if (db.lineitem.tupleCount == 6001215) {{ ensure({0}_idx == {0}_{1}.size()); }} )", expectedVarPrefix, ius[0]->name);
->>>>>>> 36225f5 (amend produce)
+
   }
 };
 
