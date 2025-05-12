@@ -303,20 +303,40 @@ struct GroupBy : public Operator {
     });
 
   
-      // Emit phase
-      genBlock(fmt::format("for (auto& [key, agg] : {})", ht.varname), [&]() {
-          for (unsigned i = 0; i < groupKeyIUs.v.size(); i++) {
-              IU* iu = groupKeyIUs.v[i];
-              provideIU(iu, fmt::format("get<{}>(key)", i));
-          }
-  
-          for (unsigned i = 0; i < aggs.size(); i++) {
-              IU* iu = &aggs[i]->resultIU;
-              provideIU(iu, fmt::format("get<{}>(agg)", i));
-          }
-  
-          consume();
-      });
+            // 1. Generate a unique variable name for the entries vector
+auto entriesVec = genVar("entriesVec");
+
+// 2. Materialize the hash table to a vector for parallel access
+fmt::print("std::vector<std::pair<decltype({0}.begin()->first), decltype({0}.begin()->second)>> {1}({0}.begin(), {0}.end());\n",
+           ht.varname, entriesVec);
+
+// 3. Parallel emit logic
+genBlock(fmt::format("parallel_for({}, BlockedRange{{0, {}.size()}}, [&](BlockedRange r)", 4, entriesVec), [&]() {
+    init();  // thread-local init block
+
+    auto iVar = genVar("i");
+
+    genBlock(fmt::format("for (size_t {} = r.begin; {} < r.end; ++{})", iVar, iVar, iVar), [&]() {
+        fmt::print("auto& [key, agg] = {}[{}];\n", entriesVec, iVar);
+
+        // Emit group keys
+        for (unsigned i = 0; i < groupKeyIUs.v.size(); i++) {
+            IU* iu = groupKeyIUs.v[i];
+            provideIU(iu, fmt::format("get<{}>(key)", i));
+        }
+
+        // Emit aggregate values
+        for (unsigned i = 0; i < aggs.size(); i++) {
+            IU* iu = &aggs[i]->resultIU;
+            provideIU(iu, fmt::format("get<{}>(agg)", i));
+        }
+
+        consume();
+    });
+});
+fmt::print(");\n");  // End of parallel_for
+
+
 
 
      

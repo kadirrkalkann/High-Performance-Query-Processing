@@ -45,43 +45,95 @@ struct TopK : public Operator {
       });
       fmt::print("{};\n", cmp.varname);
   
-      // define priority queue
-      fmt::print("priority_queue<tuple<{}>, vector<tuple<{}>>, decltype({})> {};\n",
-                 formatTypes(allIUs), formatTypes(allIUs), cmp.varname, pq.varname);
+// Create a parallel output buffer for Top-K results
+auto topKBufVar = genVar("topKBuffer");
+auto topKLocalVar = genVar("localTopKBuf");
+auto pqVar = genVar("localPQ");
+
+fmt::print("ParallelTupleBuffer<std::tuple<{}>> {};\n", formatTypes(allIUs), topKBufVar);
+
+input->produce(IUSet(allIUs), [&]() {
   
-      // process input
-      input->produce(IUSet(allIUs), [&]() {
-          // check if pq has space
-          fmt::print("if ({}.size() < {}) {{\n", pq.varname, limit);
-          fmt::print("    {}.push({{{}}});\n", pq.varname, formatVarnames(allIUs));
-          fmt::print("}} else if (decltype({})()({{{}}}, {}.top())) {{\n", cmp.varname, formatVarnames(allIUs), pq.varname);
-          fmt::print("    {}.pop();\n", pq.varname);
-          fmt::print("    {}.push({{{}}});\n", pq.varname, formatVarnames(allIUs));
-          fmt::print("}}\n");
-      },init);
-  
-      // move Top-K to vector for final sorting
-      fmt::print("vector<tuple<{}>> {};\n", formatTypes(allIUs), buffer.varname);
-      fmt::print("while (!{}.empty()) {{\n", pq.varname);
-      fmt::print("    {}.push_back({}.top());\n", buffer.varname, pq.varname);
-      fmt::print("    {}.pop();\n", pq.varname);
-      fmt::print("}}\n");
-  
-      
-      // final sort 
-        fmt::print("sort({}.begin(), {}.end(), {});\n", buffer.varname, buffer.varname, cmp.varname);
+   // check if pq has space
+   fmt::print("if ({}.size() < {}) {{\n", pq.varname, limit);
+   fmt::print("    {}.push({{{}}});\n", pq.varname, formatVarnames(allIUs));
+   fmt::print("}} else if (decltype({})()({{{}}}, {}.top())) {{\n", cmp.varname, formatVarnames(allIUs), pq.varname);
+   fmt::print("    {}.pop();\n", pq.varname);
+   fmt::print("    {}.push({{{}}});\n", pq.varname, formatVarnames(allIUs));
+   fmt::print("}}\n");
 
   
-      // emit
-      genBlock(fmt::format("for (auto& t : {})", buffer.varname), [&]() {
-        
+  
+  
+  
+   // Flush PQ to buffer (this is what you wanted)
+   fmt::print("while (!{}.empty()) {{\n", pq.varname);
+   fmt::print("    auto* raw = {}.storeTuple();\n", topKLocalVar);
+   fmt::print("    new (raw) std::tuple<{}>({}.top());\n", formatTypes(allIUs), pq.varname);
+   fmt::print("    {}.pop();\n", pq.varname);
+   fmt::print("}}\n");
 
-        for (unsigned i = 0; i < allIUs.size(); i++)
-            if (required.contains(allIUs[i]))
-                provideIU(allIUs[i], fmt::format("get<{}>(t)", i));
-        consume();
-      });
-  }
+
+
+
+    }, [&]() {
+  fmt::print("auto& {} = {}.local();\n", topKLocalVar, topKBufVar);
+  // define priority queue
+  fmt::print("priority_queue<tuple<{}>, vector<tuple<{}>>, decltype({})> {};\n",
+    formatTypes(allIUs), formatTypes(allIUs), cmp.varname, pq.varname);
+
+});
+
+// Finalize after all threads complete
+fmt::print("{}.finalize();\n", topKBufVar);
+
+
+
+
+          // Step 1: Declare the final global priority queue
+auto globalPQ = genVar("priority_queue");
+fmt::print("priority_queue<tuple<{}>, vector<tuple<{}>>, decltype({})> {}({});\n",
+           formatTypes(allIUs), formatTypes(allIUs), cmp.varname, globalPQ, cmp.varname);
+
+// Step 2: Merge all local Top-K results into the global PQ
+fmt::print("for (auto& buf : {}) {{\n", topKBufVar);
+fmt::print("    for (auto& block : buf.buffers()) {{\n");
+fmt::print("        char* base = reinterpret_cast<char*>(block.get()) + sizeof(hpqp::Buffer<std::tuple<{}>>);\n", formatTypes(allIUs));
+fmt::print("        auto* tuples = reinterpret_cast<std::tuple<{}>*>(base);\n", formatTypes(allIUs));
+fmt::print("        for (size_t i = 0; i < block->count; ++i) {{\n");
+fmt::print("            auto& t = tuples[i];\n");
+fmt::print("            if ({}.size() < {}) {{ {}.push(t); }}\n", globalPQ, limit, globalPQ);
+fmt::print("            else if ({}(t, {}.top())) {{ {}.pop(); {}.push(t); }}\n", cmp.varname, globalPQ, globalPQ, globalPQ);
+fmt::print("        }}\n");
+fmt::print("    }}\n");
+fmt::print("}}\n");
+
+// Step 3: Move the final Top-K into a vector for sorting
+auto bufferVar = genVar("topKFinalBuffer");
+fmt::print("vector<tuple<{}>> {};\n", formatTypes(allIUs), bufferVar);
+fmt::print("while (!{}.empty()) {{\n", globalPQ);
+fmt::print("    {}.push_back({}.top());\n", bufferVar, globalPQ);
+fmt::print("    {}.pop();\n", globalPQ);
+fmt::print("}}\n");
+
+// Step 4: Sort the buffer to restore total ordering
+fmt::print("sort({}.begin(), {}.end(), {});\n", bufferVar, bufferVar, cmp.varname);
+
+// Step 5: Emit results to downstream consumer
+genBlock(fmt::format("for (auto& t : {})", bufferVar), [&]() {
+    for (unsigned i = 0; i < allIUs.size(); ++i) {
+        if (required.contains(allIUs[i])) {
+            provideIU(allIUs[i], fmt::format("get<{}>(t)", i));
+        }
+    }
+    consume();
+});
+
+
+  
+
+
+}
   
   
  };
