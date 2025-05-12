@@ -18,7 +18,7 @@ STUDENT_HPP := hashtable.hpp
 INCLUDES := $(addprefix $(INCLUDE_DIR)/provided/, $(PROVIDED_HPP)) $(addprefix $(INCLUDE_DIR)/, $(STUDENT_HPP))
 
 clean:
-	rm -f query_definitions/*.out
+	rm -f queries/*.out tools/qaas/*.out
 .PHONY: clean
 
 # also clean the generated cpp files
@@ -26,8 +26,24 @@ clean_gen: clean
 	rm -f **/gen.cpp
 .PHONY: clean_gen
 
+tools/qaas/optimizer.out: tools/qaas/*.hpp tools/qaas/planConverter.cpp
+	$(CXX) tools/qaas/planConverter.cpp -o tools/qaas/optimizer.out $(FLAGS) 
+
+optimizer: tools/qaas/optimizer.out
+
+tools/qaas/result_fetcher.out: tools/qaas/*.hpp tools/qaas/resultMaterializer.cpp
+	$(CXX) tools/qaas/resultMaterializer.cpp -o tools/qaas/result_fetcher.out $(FLAGS) 
+
+result_fetcher: tools/qaas/result_fetcher.out
+
+# query optimization
+definitions/%: queries/definitions/%/definition.sql optimizer result_fetcher
+	./tools/qaas/optimizer.out $* | clang-format --style=WebKit > queries/definitions/$*/definition.cpp
+	./tools/qaas/result_fetcher.out queries/definitions/$* | clang-format --style=WebKit > queries/definitions/$*/result.hpp
+.SECONDARY: queries/definitions/%/definition.cpp  # only optimize the query once
+
 # compile the generating code
-codegen/%: queries/definitions/%/definition.cpp
+codegen/%: definitions/%
 	$(CXX) -o codegen.out queries/definitions/$*/definition.cpp $(FLAGS) 
 
 # generate query executing code
