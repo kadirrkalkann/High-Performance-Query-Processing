@@ -3,56 +3,119 @@
 
 namespace p2c {
 
-// Generic Aggregate function, look at tpch_q18_mod.cpp for an example implementation
+
+// Generic Aggregate function // genupdate is used for both parallel and classic aggregation because in parallel we get the value from tupple and cant directly access inputIU->varname 
 struct Aggregate {
-  IU* inputIU;  // IU to aggregate (is nullptr when aggFn==Count)
-  IU resultIU;
-
-  Aggregate(const std::string& name, IU* _inputIU) : inputIU(_inputIU), resultIU(std::move(name), _inputIU->type) {}
-  Aggregate(std::string name, Type type) : inputIU(nullptr), resultIU(std::move(name), type) {}
-
-  virtual std::string genInitValue() = 0;
-  virtual std::string genUpdate(std::string oldValueRef) = 0;
-};
-
-// Sample concrete implementation of an aggregate function
-struct CountAggregate : Aggregate {
-  CountAggregate(std::string name) : Aggregate(name, Type::Integer) {}
-  std::string genInitValue() override { return "1"; }
-  std::string genUpdate(std::string oldValueRef) override { return fmt::format("{} + 1", oldValueRef); }
-};
-
-struct SumAggregate : Aggregate {
-  SumAggregate(std::string name, IU* _inputIU) : Aggregate(name, _inputIU) {}
-  std::string genInitValue() override {return fmt::format("{}", inputIU->varname); }
-  std::string genUpdate(std::string oldValueRef) override {
-    return fmt::format("{} + {}", oldValueRef, inputIU->varname);
-  }
-};
-
-struct MaxAggregate : Aggregate {
-  MaxAggregate(std::string name, IU* _inputIU) : Aggregate(name, _inputIU) {}
-  std::string genInitValue() override { return fmt::format("{}", inputIU->varname); }
-  std::string genUpdate(std::string oldValueRef) override {
-    return fmt::format("std::max({}, {})", oldValueRef, inputIU->varname);
-  }
-};
-
-struct MinAggregate : Aggregate {
-    MinAggregate(std::string name, IU* _inputIU) : Aggregate(name, _inputIU) {}
-    std::string genInitValue() override { return fmt::format("{}", inputIU->varname); }
+    IU* inputIU;  // IU to aggregate (nullptr for COUNT)
+    IU resultIU;
+  
+    Aggregate(const std::string& name, IU* _inputIU)
+        : inputIU(_inputIU), resultIU(std::move(name), _inputIU->type) {}
+  
+    Aggregate(std::string name, Type type)
+        : inputIU(nullptr), resultIU(std::move(name), type) {}
+  
+    virtual std::string genInitValue() = 0;
+  
+    // Used in non-parallel (classic) aggregation
+    virtual std::string genUpdate(std::string oldValueRef) = 0;
+  
+    // Used in parallel/materialized aggregation
+    virtual std::string genUpdate(std::string oldValueRef, std::string newValueRef) {
+      return genUpdate(oldValueRef);  // fallback to classic version
+    }
+  
+    virtual ~Aggregate() = default;
+  };
+  
+  // COUNT(*)
+  struct CountAggregate : Aggregate {
+    CountAggregate(std::string name)
+        : Aggregate(std::move(name), Type::Integer) {}
+  
+    std::string genInitValue() override {
+      return "1";
+    }
+  
+    std::string genUpdate(std::string oldValueRef) override {
+      return fmt::format("{} + 1", oldValueRef);
+    }
+  
+    // No need to override the 2-arg version: fallback works fine
+  };
+  
+  // SUM(x)
+  struct SumAggregate : Aggregate {
+    SumAggregate(std::string name, IU* _inputIU)
+        : Aggregate(std::move(name), _inputIU) {}
+  
+    std::string genInitValue() override {
+      return fmt::format("{}", inputIU->varname);
+    }
+  
+    std::string genUpdate(std::string oldValueRef) override {
+      return fmt::format("{} + {}", oldValueRef, inputIU->varname);
+    }
+  
+    std::string genUpdate(std::string oldValueRef, std::string newValueRef) override {
+      return fmt::format("{} + {}", oldValueRef, newValueRef);
+    }
+  };
+  
+  // MAX(x)
+  struct MaxAggregate : Aggregate {
+    MaxAggregate(std::string name, IU* _inputIU)
+        : Aggregate(std::move(name), _inputIU) {}
+  
+    std::string genInitValue() override {
+      return fmt::format("{}", inputIU->varname);
+    }
+  
+    std::string genUpdate(std::string oldValueRef) override {
+      return fmt::format("std::max({}, {})", oldValueRef, inputIU->varname);
+    }
+  
+    std::string genUpdate(std::string oldValueRef, std::string newValueRef) override {
+      return fmt::format("std::max({}, {})", oldValueRef, newValueRef);
+    }
+  };
+  
+  // MIN(x)
+  struct MinAggregate : Aggregate {
+    MinAggregate(std::string name, IU* _inputIU)
+        : Aggregate(std::move(name), _inputIU) {}
+  
+    std::string genInitValue() override {
+      return fmt::format("{}", inputIU->varname);
+    }
+  
     std::string genUpdate(std::string oldValueRef) override {
       return fmt::format("std::min({}, {})", oldValueRef, inputIU->varname);
     }
+  
+    std::string genUpdate(std::string oldValueRef, std::string newValueRef) override {
+      return fmt::format("std::min({}, {})", oldValueRef, newValueRef);
+    }
   };
-
+  
+  // ANY(x) — return arbitrary representative value
   struct AnyAggregate : Aggregate {
-    AnyAggregate(std::string name, IU* _inputIU) : Aggregate(name, _inputIU) {}
-    std::string genInitValue() override { return fmt::format("{}", inputIU->varname); }
+    AnyAggregate(std::string name, IU* _inputIU)
+        : Aggregate(std::move(name), _inputIU) {}
+  
+    std::string genInitValue() override {
+      return fmt::format("{}", inputIU->varname);
+    }
+  
     std::string genUpdate(std::string oldValueRef) override {
+      return oldValueRef;  // just keep current value
+    }
+  
+    std::string genUpdate(std::string oldValueRef, std::string /*newValueRef*/) override {
       return oldValueRef;
     }
   };
+  
 
 // group by operator
 struct GroupBy : public Operator {
@@ -159,7 +222,11 @@ struct GroupBy : public Operator {
                 fmt::print("auto it = {}.find(key);\n", ht.varname);
                 
 
-                // if (it == ht.end())
+
+
+
+
+                // if (it == ht.end()) // if key is not found then insert
                 genBlock(fmt::format("if (it == {}.end())", ht.varname), [&]() {
                   std::vector<std::string> initValues;
                   unsigned tupleOffset = groupKeyIUs.size();  // keys come first
@@ -189,7 +256,11 @@ struct GroupBy : public Operator {
               });
               
 
-                // else block for updating aggregates
+
+
+
+
+                // else block- key is found then update for updating aggregates
                 genBlock("else", [&]() {
                   fmt::print("auto& agg = it->second;\n");
                   for (unsigned i = 0; i < aggs.size(); i++) {
@@ -206,9 +277,12 @@ struct GroupBy : public Operator {
                               }
                           }
                           if (fieldIndex == -1)
-                              throw std::runtime_error("Aggregate IU not found in input tuple");
-              
-                          updateExpr = fmt::format("std::get<{}>(agg) + std::get<{}>(input)", i, fieldIndex);
+                            throw std::runtime_error("Aggregate IU not found in input tuple");
+
+                            std::string oldVal = fmt::format("std::get<{}>(agg)", i);
+                            std::string newVal = fmt::format("std::get<{}>(input)", fieldIndex);
+                            updateExpr = agg->genUpdate(oldVal, newVal);
+
                       } else {
                           // COUNT or other aggregates with no input
                           updateExpr = agg->genUpdate(fmt::format("std::get<{}>(agg)", i));
@@ -217,6 +291,12 @@ struct GroupBy : public Operator {
                       fmt::print("std::get<{}>(agg) = {};\n", i, updateExpr);
                   }
               });
+
+
+
+
+
+
               
             });
         });
@@ -237,6 +317,27 @@ struct GroupBy : public Operator {
   
           consume();
       });
+
+
+     
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
   }
   
   
