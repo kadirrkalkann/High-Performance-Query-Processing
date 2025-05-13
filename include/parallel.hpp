@@ -118,7 +118,8 @@ struct Buffer {
 
 
 // A custom deleter for Buffer, used with std::unique_ptr.
-template <typename TupleFormat>
+//When the ParallelTupleBuffer is destroyed, it destroys locals, which destroys all thread-local ThreadLocalBuffers,
+template <typename TupleFormat> // When the ThreadLocalBuffer instance itself is destroyed, its old_buffers vector is also destroyed,
 struct BufferDeleter {
     void operator()(Buffer<TupleFormat>* ptr) const { //Ensures the buffer is properly destructed and memory is deallocated using aligned delete.
         ptr->~Buffer<TupleFormat>();
