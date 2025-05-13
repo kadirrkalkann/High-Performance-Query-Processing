@@ -45,47 +45,112 @@ struct TopK : public Operator {
       });
       fmt::print("{};\n", cmp.varname);
   
-// Create a parallel output buffer for Top-K results
-auto topKBufVar = genVar("topKBuffer");
-auto topKLocalVar = genVar("localTopKBuf");
-auto pqVar = genVar("localPQ");
 
-fmt::print("ParallelTupleBuffer<std::tuple<{}>> {};\n", formatTypes(allIUs), topKBufVar);
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+ // Step 1: Materialize input into a parallel tuple buffer
+auto tupleBufVar = genVar("tupleBuffer");
+auto localBufVar = genVar("localBuf");
+
+fmt::print("ParallelTupleBuffer<std::tuple<{}>> {};\n", formatTypes(allIUs), tupleBufVar);
 
 input->produce(IUSet(allIUs), [&]() {
-  
-   // check if pq has space
-   fmt::print("if ({}.size() < {}) {{\n", pq.varname, limit);
-   fmt::print("    {}.push({{{}}});\n", pq.varname, formatVarnames(allIUs));
-   fmt::print("}} else if (decltype({})()({{{}}}, {}.top())) {{\n", cmp.varname, formatVarnames(allIUs), pq.varname);
-   fmt::print("    {}.pop();\n", pq.varname);
-   fmt::print("    {}.push({{{}}});\n", pq.varname, formatVarnames(allIUs));
-   fmt::print("}}\n");
-
-  
-  
-  
-  
-   // Flush PQ to buffer (this is what you wanted)
-   fmt::print("while (!{}.empty()) {{\n", pq.varname);
-   fmt::print("    auto* raw = {}.storeTuple();\n", topKLocalVar);
-   fmt::print("    new (raw) std::tuple<{}>({}.top());\n", formatTypes(allIUs), pq.varname);
-   fmt::print("    {}.pop();\n", pq.varname);
-   fmt::print("}}\n");
-
-
-
-
-    }, [&]() {
-  fmt::print("auto& {} = {}.local();\n", topKLocalVar, topKBufVar);
-  // define priority queue
-  fmt::print("priority_queue<tuple<{}>, vector<tuple<{}>>, decltype({})> {};\n",
-    formatTypes(allIUs), formatTypes(allIUs), cmp.varname, pq.varname);
-
+    fmt::print("auto* raw = {}.storeTuple();\n", localBufVar);
+    fmt::print("new (raw) std::tuple<{}>({});\n", formatTypes(allIUs), formatVarnames(allIUs));
+}, [&]() {
+    fmt::print("auto& {} = {}.local();\n", localBufVar, tupleBufVar);
 });
 
-// Finalize after all threads complete
+fmt::print("{}.finalize();\n", tupleBufVar);
+
+
+
+
+
+// Step 1: Build hash table from ParallelTupleBuffer
+auto htVar = genVar("topKHT");
+fmt::print("unordered_map<tuple<{}>, tuple<>> {};\n", formatTypes(allIUs), htVar);  // key only
+
+genBlock(fmt::format("for (auto& buf : {})", tupleBufVar), [&]() {
+    genBlock("for (auto& block : buf.buffers())", [&]() {
+        fmt::print("char* base = reinterpret_cast<char*>(block.get()) + sizeof(hpqp::Buffer<std::tuple<{}>>);\n", formatTypes(allIUs));
+        fmt::print("auto* tuples = reinterpret_cast<std::tuple<{}>*>(base);\n", formatTypes(allIUs));
+        genBlock("for (size_t i = 0; i < block->count; ++i)", [&]() {
+            fmt::print("{}.insert({{ tuples[i], {{}} }});\n", htVar);
+        });
+    });
+});
+
+auto entriesVec = genVar("entriesVec");
+
+// 2. Materialize the hash table to a vector for parallel access
+fmt::print("std::vector<std::pair<decltype({0}.begin()->first), decltype({0}.begin()->second)>> {1}({0}.begin(), {0}.end());\n",
+    htVar, entriesVec);
+
+// Step 3: Declare output buffer
+auto topKBufVar = genVar("topKBuffer");
+auto topKLocalVar = genVar("localTopKBuf");
+fmt::print("ParallelTupleBuffer<std::tuple<{}>> {};\n", formatTypes(allIUs), topKBufVar);
+
+// Step 4: Parallel top-k per thread from hash map entries
+fmt::print("parallel_for({}, BlockedRange{{0, {}.size()}}, [&](BlockedRange r) {{\n", 4, entriesVec);
+fmt::print("    auto& {} = {}.local();\n", topKLocalVar, topKBufVar);
+auto iVar = genVar("i");
+auto pqVar = genVar("localPQ");
+
+fmt::print("    priority_queue<tuple<{}>, vector<tuple<{}>>, decltype({})> {}({});\n",
+           formatTypes(allIUs), formatTypes(allIUs), cmp.varname, pqVar, cmp.varname);
+
+fmt::print("    for (size_t {} = r.begin; {} < r.end; ++{}) {{\n", iVar, iVar, iVar);
+fmt::print("        auto& [key, _] = {}[{}];\n", entriesVec, iVar);
+fmt::print("        auto t = key;\n");  // key holds full tuple
+
+fmt::print("        if ({}.size() < {}) {{ {}.push(t); }}\n", pqVar, limit, pqVar);
+fmt::print("        else if ({}(t, {}.top())) {{ {}.pop(); {}.push(t); }}\n", cmp.varname, pqVar, pqVar, pqVar);
+fmt::print("    }}\n");
+
+// Step 5: Flush PQ into buffer
+fmt::print("    while (!{}.empty()) {{\n", pqVar);
+fmt::print("        auto* raw = {}.storeTuple();\n", topKLocalVar);
+fmt::print("        new (raw) std::tuple<{}>({}.top());\n", formatTypes(allIUs), pqVar);
+fmt::print("        {}.pop();\n", pqVar);
+fmt::print("    }}\n");
+
+fmt::print("}});\n");
 fmt::print("{}.finalize();\n", topKBufVar);
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 
