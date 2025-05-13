@@ -45,14 +45,16 @@ void parallel_for(size_t threads, BlockedRange range, const std::function<void(B
     std::atomic_thread_fence(std::memory_order_seq_cst);
 }
 
-template <class T>
+
+// for localbuffer t is : ThreadLocalBuffer<TupleFormat>, [thread-1-id] = ThreadLocalBuffer<tuple<int32_t, std::string_view>>,
+template <class T> //provides a way to maintain a thread-local instance of any object T and allows iterating over all per-thread instances after parallel work is done.
 class enumerable_thread_specific {
-    std::function<T()> constructor;
-    std::unordered_map<std::thread::id, T> data;  // holds thread_id and threadlocalbuffer
-    std::mutex m;  // only local uses it
+    std::function<T()> constructor; //callback function used to construct a new instance of T when needed (per-thread).
+    std::unordered_map<std::thread::id, T> data;  // A mapping from thread IDs to their corresponding thread-local instances.
+    std::mutex m;  // A mutex to synchronize access to the data map during thread-local lookups and insertions.
  public:
   
-  struct Iterator {
+  struct Iterator { //A simple forward iterator for iterating over the values (T) in the data map.
     using InnerIt = typename std::unordered_map<std::thread::id, T>::iterator;
     InnerIt it;
 
@@ -62,11 +64,11 @@ class enumerable_thread_specific {
     T& operator*() { return it->second; }
 };
 
-  enumerable_thread_specific(std::function<T()> cb) : constructor(cb) {
+  enumerable_thread_specific(std::function<T()> cb) : constructor(cb) { //Saves the factory function (cb) to use later when a thread accesses its local storage for the first time.
     //throw std::runtime_error("Implement me!");
   }
 
-  T& local() {
+  T& local() {  //Returns a reference to the thread-local instance of T for the current thread. If it doesn't exist, it creates one using the constructor function.
     auto id = std::this_thread::get_id();
 
     {
@@ -81,20 +83,23 @@ class enumerable_thread_specific {
     }
 }
 
-  Iterator begin() { return Iterator(data.begin()); } // allow operators to combine local buffers after parallel work is done
+  Iterator begin() { return Iterator(data.begin()); } // These allow iteration over the local instances from different threads after all parallel work is complete
   Iterator end() { return Iterator(data.end()); }
 };
 
+// A chunk of memory to store multiple values (e.g., array, vector, custom memory)
+// Buffer {  Header: bytes_used / count , Tuple 0, Tuple 1 , Tuple N }
 
-// Buffer structure to hold tuples
+
+// Represents a chunk of memory used to store tuples of type TupleFormat.
 template <typename TupleFormat>
 struct Buffer {
-    union {
+    union { // A union: before finalization, it tracks bytes used; after, it tracks the number of tuples.
         size_t bytes_used = sizeof(Buffer); // Initial offset after header
         size_t count;                       // Filled when finalized
     };
 
-    char* alloc(size_t size, size_t alignment = alignof(std::max_align_t)) {
+    char* alloc(size_t size, size_t alignment = alignof(std::max_align_t)) { //Allocates memory inside the buffer, ensuring proper alignment and Updates bytes_used to track how much space is consumed.
         assert(bytes_used >= sizeof(Buffer));
         uintptr_t raw_addr = reinterpret_cast<uintptr_t>(this) + bytes_used;
         uintptr_t aligned_addr = (raw_addr + alignment - 1) & ~(alignment - 1);
@@ -102,7 +107,7 @@ struct Buffer {
         return reinterpret_cast<char*>(aligned_addr);
     }
 
-    void finalize(size_t tuple_size) {
+    void finalize(size_t tuple_size) { //Converts the raw bytes_used to a tuple count and Ensures a complete number of tuples have been written.
         assert(bytes_used >= sizeof(Buffer));
         auto bytes = bytes_used - sizeof(Buffer);
         assert(bytes % tuple_size == 0);
@@ -110,21 +115,23 @@ struct Buffer {
     }
 };
 
-// Aligned deleter for Buffer
+
+
+// A custom deleter for Buffer, used with std::unique_ptr.
 template <typename TupleFormat>
 struct BufferDeleter {
-    void operator()(Buffer<TupleFormat>* ptr) const {
+    void operator()(Buffer<TupleFormat>* ptr) const { //Ensures the buffer is properly destructed and memory is deallocated using aligned delete.
         ptr->~Buffer<TupleFormat>();
         ::operator delete(ptr, std::align_val_t(alignof(Buffer<TupleFormat>)));
     }
 };
 
-// Thread-local buffer for tuple storage
+// Represents a per-thread tuple storage area, made of one or more Buffers
 template <typename TupleFormat>
 struct ThreadLocalBuffer {
-    size_t alloc_size, tuple_size;
-    std::unique_ptr<Buffer<TupleFormat>, BufferDeleter<TupleFormat>> current;
-    std::vector<std::unique_ptr<Buffer<TupleFormat>, BufferDeleter<TupleFormat>>> old_buffers;
+    size_t alloc_size, tuple_size; // alloc_size: initial buffer size (doubles when more space is needed).,  tuple_size: size of each tuple.
+    std::unique_ptr<Buffer<TupleFormat>, BufferDeleter<TupleFormat>> current; //current: the buffer currently being written to.
+    std::vector<std::unique_ptr<Buffer<TupleFormat>, BufferDeleter<TupleFormat>>> old_buffers; //old_buffers: completed buffers.
 
     ThreadLocalBuffer(size_t alloc_size, size_t tuple_size)
         : alloc_size(alloc_size), tuple_size(tuple_size) {
@@ -137,7 +144,7 @@ struct ThreadLocalBuffer {
         return std::unique_ptr<Buffer<TupleFormat>, BufferDeleter<TupleFormat>>(buf);
     }
 
-    char* storeTuple() {
+    char* storeTuple() { //Allocates space in the current buffer for a new tuple., If the buffer is full, finalizes it, stores it in old_buffers, and creates a new larger buffer.
         assert(current->bytes_used <= sizeof(Buffer<TupleFormat>) + alloc_size);
         if (current->bytes_used + tuple_size > alloc_size + sizeof(Buffer<TupleFormat>)) [[unlikely]] {
             current->finalize(tuple_size);
@@ -147,28 +154,31 @@ struct ThreadLocalBuffer {
         return current->alloc(tuple_size, alignof(TupleFormat));
     }
 
-    void finalize() {
+    void finalize() { //Finalizes the last in-use buffer and moves it into the list of old buffers.
         if (current) {
             current->finalize(tuple_size);
             old_buffers.push_back(std::move(current));
         }
     }
 
-    const std::vector<std::unique_ptr<Buffer<TupleFormat>, BufferDeleter<TupleFormat>>>& buffers() const {
+    const std::vector<std::unique_ptr<Buffer<TupleFormat>, BufferDeleter<TupleFormat>>>& buffers() const { //Accessor to retrieve the completed buffers for reading.
         return old_buffers;
     }
 };
 
+
+
+//ParallelTupleBuffer does not store the tuples itself. Instead, it manages the per-thread tuple buffers using enumerable_thread_specific.
 // Parallel tuple buffer (multi-threaded)
 template <typename TupleFormat>
-class ParallelTupleBuffer {
-    enumerable_thread_specific<ThreadLocalBuffer<TupleFormat>> locals;
+class ParallelTupleBuffer { //This class wraps multiple ThreadLocalBuffer instances using enumerable_thread_specific, giving each thread its own buffer and providing finalization and iteration across them.
+    enumerable_thread_specific<ThreadLocalBuffer<TupleFormat>> locals; //This holds the per-thread tuple buffers.
 
 public:
     ParallelTupleBuffer(size_t alloc_size = 64 * 1024, size_t tuple_size = sizeof(TupleFormat))
         : locals([=]() { return ThreadLocalBuffer<TupleFormat>(alloc_size, tuple_size); }) {}
 
-    ThreadLocalBuffer<TupleFormat>& local() {
+    ThreadLocalBuffer<TupleFormat>& local() { //Access the buffer for the current thread.
         return locals.local();
     }
 
@@ -177,7 +187,7 @@ public:
             buffer.finalize();
     }
 
-    auto begin() { return locals.begin(); }
+    auto begin() { return locals.begin(); } //Allows access to all buffers for merging or output
     auto end() { return locals.end(); }
 };
 
