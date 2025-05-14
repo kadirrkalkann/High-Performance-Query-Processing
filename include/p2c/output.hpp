@@ -70,7 +70,7 @@ class AssertTupleSink : public TupleSink {
       auto exp = expectedValues.find(name);
       if (exp == expectedValues.end()) { throw std::runtime_error("IU not found in expected values: " + name); }
       auto& vals = exp->second;
-      fmt::print("std::vector<{}> {}_{} = {{{{", tname(iu->type), expectedVarPrefix, iu->varname);
+      fmt::print("std::vector<{}> {}_{} = {{", tname(iu->type), expectedVarPrefix, iu->varname);
       for (size_t i = 0; i < vals.size(); i++) {
         switch(iu->type) {
           case Type::String: fmt::print("\"{}\"", vals[i]); break;
@@ -80,7 +80,7 @@ class AssertTupleSink : public TupleSink {
         }
         if (i + 1 < vals.size()) fmt::print(", ");
       }
-      fmt::print("}}}};\n");
+      fmt::print("}};\n");
     }
     if (printAssertions) {
       fmt::print("std::cout << \"expected == actual: \"  << std::endl;\n");
