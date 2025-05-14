@@ -18,7 +18,10 @@ struct BlockedRange {
   size_t end;    // exclusive
 };
 
-void parallel_for(size_t threads, BlockedRange range, const std::function<void(BlockedRange)>& cb) {
+void parallel_for( BlockedRange range, const std::function<void(BlockedRange)>& cb) {
+
+    size_t threads = std::thread::hardware_concurrency(); //number of hardware threads.
+    if (threads == 0) threads = 4; // fallback
     
     const size_t morsel_size = 100;  // one morsel size
     std::atomic<size_t> next(range.begin);

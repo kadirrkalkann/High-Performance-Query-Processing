@@ -100,7 +100,7 @@ struct LeftAntiJoin : public HashJoin {
             ht.varname, ht.varname, ht.varname, ht.varname);
 
         // Emit parallel for
-        genBlock(fmt::format("parallel_for({}, BlockedRange{{0, entriesVec.size()}}, [&](BlockedRange r)", 4), [&]() {
+        genBlock(fmt::format("parallel_for( BlockedRange{{0, entriesVec.size()}}, [&](BlockedRange r)"), [&]() {
         init(); // morsel init inside thread
         auto iVar = genVar("i");
         genBlock(fmt::format("for (size_t {} = r.begin; {} < r.end; ++{})", iVar, iVar, iVar), [&]() {

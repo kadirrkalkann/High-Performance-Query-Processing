@@ -35,7 +35,7 @@ struct Scan : public Operator {
     }
 
     void produce(const IUSet& required, ConsumerFn consume, MorselInitFn init) override {
-        genBlock(fmt::format("parallel_for({}, BlockedRange{{0, db.{}.tupleCount}}, [&](BlockedRange r)", 4, relName), [&] {
+        genBlock(fmt::format("parallel_for(BlockedRange{{0, db.{}.tupleCount}}, [&](BlockedRange r)",  relName), [&] {
             init(); // <-- downstream morsel initialization code
             auto tidvar = genVar("tid");
             genBlock(fmt::format("for (size_t {} = r.begin; {} < r.end; ++{})", tidvar, tidvar, tidvar), [&]() {

@@ -311,7 +311,7 @@ fmt::print("std::vector<std::pair<decltype({0}.begin()->first), decltype({0}.beg
            ht.varname, entriesVec);
 
 // 3. Parallel emit logic
-genBlock(fmt::format("parallel_for({}, BlockedRange{{0, {}.size()}}, [&](BlockedRange r)", 4, entriesVec), [&]() {
+genBlock(fmt::format("parallel_for( BlockedRange{{0, {}.size()}}, [&](BlockedRange r)",  entriesVec), [&]() {
     init();  // thread-local init block
 
     auto iVar = genVar("i");
