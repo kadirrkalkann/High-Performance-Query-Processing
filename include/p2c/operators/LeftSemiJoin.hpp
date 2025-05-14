@@ -33,73 +33,129 @@ struct LeftSemiJoin : public HashJoin {
     
         IUSet rightRequiredIUs = (required & right->availableIUs()) | IUSet(rightKeyIUs);
         if (joinCond) rightRequiredIUs = rightRequiredIUs | joinCondRightIUs;
+
+        auto tupleValues = leftPayloadIUs.v.empty()
+            ? formatVarnames(leftKeyIUs)
+            : fmt::format("{}, {}", formatVarnames(leftKeyIUs), formatVarnames(leftPayloadIUs.v));
+
+        auto tupleTypes = leftPayloadIUs.v.empty()
+            ? formatTypes(leftKeyIUs)
+            : fmt::format("{}, {}", formatTypes(leftKeyIUs), formatTypes(leftPayloadIUs.v));
+
     
-        auto tupleBufVar = genVar("tupleBuffer");
-        auto localBufVar = genVar("localBuf");
-    
-        fmt::print("ParallelTupleBuffer<std::tuple<{}, {}>> {};\n",
-                   formatTypes(leftKeyIUs), formatTypes(leftPayloadIUs.v), tupleBufVar);
+        auto HashEntry = genVar("HashEntry");
+
+        // Define HashEntry struct with atomic marker
+        fmt::print("struct {} {{\n", HashEntry);
+        fmt::print("  std::tuple<{}> data;\n", tupleTypes); // key + payload
+        fmt::print("  std::atomic<bool> marked = false;\n");
+        fmt::print("  std::atomic<{}*> next;\n", HashEntry);
+        fmt::print("}};\n");
+        
+        // Define the hash table
+        fmt::print("std::vector<std::atomic<{}*>> {}(1 << 20);\n", HashEntry, ht.varname);
+
+
     
         left->produce(leftRequiredIUs, [&]() {
-            fmt::print("auto* raw = {}.storeTuple();\n", localBufVar);
-            fmt::print("new (raw) std::tuple<{}, {}>({}, {});\n",
-                       formatTypes(leftKeyIUs), formatTypes(leftPayloadIUs.v),
-                       formatVarnames(leftKeyIUs), formatVarnames(leftPayloadIUs.v));
+            fmt::print("auto keysemi = std::make_tuple({});\n", formatVarnames(leftKeyIUs));
+            fmt::print("auto datasemi = std::make_tuple({});\n", tupleValues);
+
+
+            fmt::print("size_t pos = std::hash<std::tuple<{}>>()({}) % (1 << 20);\n",
+                       formatTypes(leftKeyIUs), "keysemi");
+    
+            fmt::print("auto* entry = new {}{{ datasemi , false, nullptr}};\n",HashEntry);
+
+            fmt::print("{}* oldHead = {}[pos].load(std::memory_order_relaxed);\n", HashEntry,ht.varname);
+            fmt::print("do {{\n");
+            fmt::print("  entry->next.store(oldHead, std::memory_order_relaxed);\n");
+            fmt::print("}} while (!{}[pos].compare_exchange_weak(\n", ht.varname);
+            fmt::print("  oldHead, entry, std::memory_order_release, std::memory_order_relaxed));\n");
+
+
+
+
+
         }, [&]() {
-            fmt::print("auto& {} = {}.local();\n", localBufVar, tupleBufVar);
+            
         });
     
-        fmt::print("{}.finalize();\n", tupleBufVar);
-    
-        fmt::print("unordered_multimap<tuple<{}>, tuple<{}, bool>> {};\n",
-                   formatTypes(leftKeyIUs), formatTypes(leftPayloadIUs.v), ht.varname);
-    
-        genBlock(fmt::format("for (auto& buf : {})", tupleBufVar), [&]() {
-            genBlock("for (auto& block : buf.buffers())", [&]() {
-                fmt::print("char* base = reinterpret_cast<char*>(block.get()) + sizeof(hpqp::Buffer<std::tuple<{}, {}>>);\n",
-                           formatTypes(leftKeyIUs), formatTypes(leftPayloadIUs.v));
-                fmt::print("auto* tuples = reinterpret_cast<std::tuple<{}, {}>*>(base);\n",
-                           formatTypes(leftKeyIUs), formatTypes(leftPayloadIUs.v));
-                genBlock("for (size_t i = 0; i < block->count; ++i)", [&]() {
-                    fmt::print("{}.insert(std::make_pair(std::make_tuple(", ht.varname);
-                    for (size_t i = 0; i < leftKeyIUs.size(); i++) {
-                        if (i != 0) fmt::print(", ");
-                        fmt::print("std::get<{}>(tuples[i])", i);
-                    }
-                    fmt::print("), std::make_tuple(");
-                    for (size_t i = 0; i < leftPayloadIUs.v.size(); i++) {
-                        if (i != 0) fmt::print(", ");
-                        fmt::print("std::get<{}>(tuples[i])", leftKeyIUs.size() + i);
-                    }
-                    fmt::print(", false)));\n");
-                });
-            });
-        });
+        
     
         right->produce(rightRequiredIUs, [&]() {
-            genBlock(fmt::format("for (auto range = {}.equal_range({{{}}}); range.first!=range.second; range.first++)",
-                                 ht.varname, formatVarnames(rightKeyIUs)), [&]() {
-                fmt::print("if (!get<{}>(range.first->second)) {{\n", leftPayloadIUs.size());
-                unsigned countP = 0;
-                for (IU* iu : leftPayloadIUs)
-                    provideIU(iu, fmt::format("get<{}>(range.first->second)", countP++));
-                for (unsigned i = 0; i < leftKeyIUs.size(); i++) {
-                    IU* iu = leftKeyIUs[i];
-                    if (required.contains(iu))
-                        provideIU(iu, fmt::format("get<{}>(range.first->first)", i));
-                }
-                if (joinCond) {
-                    genBlock(fmt::format("if ({})", joinCond->compile()), [&]() {
-                        fmt::print("get<{}>(range.first->second) = true;\n", leftPayloadIUs.size());
-                        consume();
-                    });
-                } else {
-                    fmt::print("get<{}>(range.first->second) = true;\n", leftPayloadIUs.size());
-                    consume();
-                }
-                fmt::print("}}\n");
+
+
+            fmt::print("auto probe_semi_key = std::make_tuple({});\n", formatVarnames(rightKeyIUs));
+            
+            
+            fmt::print("size_t pos_semi_probe = std::hash<std::tuple<{}>>()({}) % (1 << 20);\n",
+                formatTypes(rightKeyIUs), "probe_semi_key");
+                
+            
+    
+                genBlock(fmt::format("for (auto* entryprobe = {}[pos_semi_probe].load(); entryprobe != nullptr; entryprobe = entryprobe->next.load())", ht.varname), [&]() {
+                    
+                    
+                    // Compare key fields // farklı anahtarlar aynı bucketta olabilir
+                    fmt::print("bool keyMatch = ");
+                    for (unsigned i = 0; i < rightKeyIUs.size(); ++i) {
+                        auto keyCmp = fmt::format("get<{}>(entryprobe->data) == {}", i, rightKeyIUs[i]->varname);
+                        if (i == 0)
+                            fmt::print("{}", keyCmp);
+                        else
+                            fmt::print(" && {}", keyCmp);
+                    }
+                    fmt::print(";\n");
+
+
+                    fmt::print("if (keyMatch) {{\n");
+                   // 3. Use atomic CAS to set the marker
+                    fmt::print("bool expected = false;\n");
+                    fmt::print("if (entryprobe->marked.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {{\n");
+
+
+                    unsigned payloadCount = 0;
+                    for (IU* iu : leftPayloadIUs)
+                        provideIU(iu, fmt::format("get<{}>(entryprobe->data)", leftKeyIUs.size() + payloadCount++));
+        
+                    for (unsigned i = 0; i < leftKeyIUs.size(); i++) {
+                        IU* iu = leftKeyIUs[i];
+                        if (required.contains(iu))
+                            provideIU(iu, fmt::format("get<{}>(entryprobe->data)", i));
+                    }
+
+
+                    if (joinCond) {
+                        genBlock(fmt::format("if ({})", joinCond->compile()), [&]() {
+                            
+                           
+
+                            consume();
+                        });
+                    } else {
+                        
+                            
+
+                            consume();
+                    }
+                    fmt::print("}}\n"); // end if
+                    fmt::print("}}\n");    // close keyMatch check
             });
         }, init);
+    
+        // Cleanup// Cleanup: Free all hash table entries
+        fmt::print("for (auto& head : {}) {{\n", ht.varname);
+        fmt::print("  auto* entry = head.load();\n");
+        fmt::print("  while (entry) {{\n");
+        fmt::print("    auto* next = entry->next.load();\n");
+        fmt::print("    delete entry;\n");
+        fmt::print("    entry = next;\n");
+        fmt::print("  }}\n");
+        fmt::print("}}\n");
+    
+    
+    
     }
     
     
