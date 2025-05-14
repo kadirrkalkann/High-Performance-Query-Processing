@@ -111,10 +111,7 @@ struct LeftSemiJoin : public HashJoin {
 
                     fmt::print("if (keyMatch) {{\n");
                    // 3. Use atomic CAS to set the marker
-                    fmt::print("bool expected = false;\n");
-                    fmt::print("if (entryprobe->marked.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {{\n");
-
-
+                    
                     unsigned payloadCount = 0;
                     for (IU* iu : leftPayloadIUs)
                         provideIU(iu, fmt::format("get<{}>(entryprobe->data)", leftKeyIUs.size() + payloadCount++));
@@ -128,13 +125,19 @@ struct LeftSemiJoin : public HashJoin {
 
                     if (joinCond) {
                         genBlock(fmt::format("if ({})", joinCond->compile()), [&]() {
+                            fmt::print("bool expected = false;\n");
+                            fmt::print("if (entryprobe->marked.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {{\n");
+
                             
                            
 
                             consume();
                         });
                     } else {
-                        
+                            fmt::print("bool expected = false;\n");
+                            fmt::print("if (entryprobe->marked.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {{\n");
+        
+                            
                             
 
                             consume();

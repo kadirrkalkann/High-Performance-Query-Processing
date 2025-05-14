@@ -6,3 +6,5 @@ data-generator/input
 data-generator/output
 queries/executables
 queries/gen
+queries/definitions
+run_tpch_queries.py
