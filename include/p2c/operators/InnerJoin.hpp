@@ -45,39 +45,105 @@ struct InnerJoin : public HashJoin {
             ? formatTypes(leftKeyIUs)
             : fmt::format("{}, {}", formatTypes(leftKeyIUs), formatTypes(leftPayloadIUs.v));
 
+        
+     
+        auto tupleBufVar = genVar("tupleBuffer");
+        auto localBufVar = genVar("localBuf");
 
         auto HashEntry = genVar("HashEntry");
 
-    
-        // Define HashEntry struct
-        fmt::print("struct {} {{\n",HashEntry);
-        fmt::print("  std::tuple<{}> data;\n", tupleTypes);
+        // Define HashEntry struct with atomic marker
+        fmt::print("struct {} {{\n", HashEntry);
+        fmt::print("  std::tuple<{}> data;\n", tupleTypes); // key + payload
         fmt::print("  std::atomic<{}*> next;\n", HashEntry);
         fmt::print("}};\n");
-    
-        fmt::print("std::vector<std::atomic<{}*>> {}(1 << 20);\n", HashEntry, ht.varname);
+        
+
+
 
     
-        // Emit parallel hash table build from left input
+        fmt::print("ParallelTupleBuffer<{}> {};\n", 
+            HashEntry, tupleBufVar);
+
+        
+           // Left side → produce and store tuples
         left->produce(leftRequiredIUs, [&]() {
-            // Compose key
-            fmt::print("auto keyinner = std::make_tuple({});\n", formatVarnames(leftKeyIUs));
-            fmt::print("auto datainner = std::make_tuple({});\n", tupleValues);
-    
-            
-    
-            fmt::print("size_t pos = std::hash<std::tuple<{}>>()({}) % (1 << 20);\n",
+            // Allocate raw memory slot from local buffer
+            fmt::print("auto* raw = {}.storeTuple();\n", localBufVar);
+
+            // Placement new → construct tuple in-place (safe + correct!)
+            fmt::print("new (raw) {} {{ std::tuple{{{}}}, nullptr }};\n", HashEntry, tupleValues);
+
+
+
+        }, [&]() {
+                fmt::print("auto& {} = {}.local();\n", localBufVar, tupleBufVar);
+            } );
+
+
+          // Finalize tuple buffer
+        fmt::print("{}.finalize();\n", tupleBufVar);
+
+
+        fmt::print("std::vector<{}*> entriesVec;\n", HashEntry);
+
+        genBlock(fmt::format("for (const auto& threadBuffer : {})", tupleBufVar), [&]() {
+            genBlock("for (const auto& buf : threadBuffer.buffers())", [&]() {
+                fmt::print("const hpqp::Buffer<{}>* buffer = buf.get();\n", HashEntry);
+                fmt::print("{}* entries = reinterpret_cast<{}*>(const_cast<hpqp::Buffer<{}>*>(buffer) + 1);\n",
+                        HashEntry, HashEntry, HashEntry);
+                genBlock("for (size_t i = 0; i < buffer->count; ++i)", [&]() {
+                    fmt::print("entriesVec.push_back(&entries[i]);\n");
+                });
+            });
+        });
+
+
+       
+        fmt::print("std::vector<std::atomic<{}*>> {}(1 << 20);\n", HashEntry, ht.varname);
+
+
+        genBlock("parallel_for(BlockedRange{0, entriesVec.size()}, [&](BlockedRange r)", [&]() {
+            genBlock("for (size_t i = r.begin; i < r.end; ++i)", [&]() {
+                fmt::print("{}* current = entriesVec[i];\n", HashEntry);
+
+                fmt::print("// Hash key from the tuple\n");
+
+                for (unsigned i = 0; i < leftKeyIUs.size(); i++) {
+                    IU* iu = leftKeyIUs[i];
+                    provideIU(iu, fmt::format("std::get<{}>(current->data)", i));
+                }
+
+                
+
+                fmt::print("auto keyinner = std::make_tuple({});\n", formatVarnames(leftKeyIUs));
+
+
+
+                fmt::print("size_t bucket = std::hash<std::tuple<{}>>()({}) % (1 << 20);\n",
                        formatTypes(leftKeyIUs), "keyinner");
-    
-            fmt::print("auto* entry = new {}{{ datainner, nullptr }};\n", HashEntry);
-            fmt::print("{}* oldHead = {}[pos].load(std::memory_order_relaxed);\n", HashEntry,ht.varname);
-            fmt::print("do {{\n");
-            fmt::print("  entry->next.store(oldHead, std::memory_order_relaxed);\n");
-            fmt::print("}} while (!{}[pos].compare_exchange_weak(\n", ht.varname);
-            fmt::print("  oldHead, entry, std::memory_order_release, std::memory_order_relaxed));\n");
-        }, init);
-    
-        // Right side probing
+
+                fmt::print("// Atomic CAS loop\n");
+                fmt::print("{}* oldPointer;\n", HashEntry);
+                genBlock("do", [&]() {
+                    fmt::print("oldPointer = {}[bucket].load(std::memory_order_relaxed);\n", ht.varname);
+                    fmt::print("current->next.store(oldPointer, std::memory_order_relaxed);\n");
+                });
+                fmt::print("while (!{}[bucket].compare_exchange_strong(\n", ht.varname);
+                fmt::print("    oldPointer, current,\n");
+                fmt::print("    std::memory_order_release,\n");
+                fmt::print("    std::memory_order_relaxed));\n");
+            });
+        });
+        fmt::print(");\n");
+
+
+
+        
+        
+         
+
+       // Right side probing
         right->produce(rightRequiredIUs, [&]() {
 
             fmt::print("auto probeinnerkey = std::make_tuple({});\n", formatVarnames(rightKeyIUs));
@@ -126,15 +192,9 @@ struct InnerJoin : public HashJoin {
 
 
 
-        // Cleanup// Cleanup: Free all hash table entries
-        fmt::print("for (auto& head : {}) {{\n", ht.varname);
-        fmt::print("  auto* entry = head.load();\n");
-        fmt::print("  while (entry) {{\n");
-        fmt::print("    auto* next = entry->next.load();\n");
-        fmt::print("    delete entry;\n");
-        fmt::print("    entry = next;\n");
-        fmt::print("  }}\n");
-        fmt::print("}}\n");
+       
+
+
     }
     
 };
