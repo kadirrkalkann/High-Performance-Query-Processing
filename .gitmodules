@@ -1,0 +1,3 @@
+[submodule "include/vendor/simde"]
+	path = include/vendor/simde
+	url = git@github.com:simd-everywhere/simde.git

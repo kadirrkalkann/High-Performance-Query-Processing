@@ -10,9 +10,7 @@ struct Expr {
         std::string formatted;
         p2c::Type type;
 
-        Expr(std::string f, p2c::Type t) : formatted(f), type(t){
-            assert(t != p2c::Type::Undefined);
-        }
+        Expr(std::string f, p2c::Type t) : formatted(f), type(t){}
 
         Expr(std::string f, std::string umbraType) : formatted(f){
             type = parseType(umbraType);
@@ -40,7 +38,7 @@ struct Expr {
                 case p2c::Type::Date:
                     return "Type::Date";
             }
-            throw std::runtime_error{"unknown p2c type for expression " + formatted};
+            throw std::runtime_error{"unkown p2c type"};
         }
     };
 
@@ -79,7 +77,7 @@ class Expression {
 
         nlohmann::json simpleAdapter{{"expression", "compare"}, {"direction", "="}};
         if (isSimple){
-            simpleAdapter["left"] = expr["input"];
+            simpleAdapter["left"] = translateExpression(expr["input"]).formatted;
             for (const auto& c : expr["cases"]){
                 simpleAdapter["right"] = c["value"];
                 cases.push_back(translateExpression(simpleAdapter).formatted);
@@ -265,6 +263,19 @@ class Expression {
         }
         return fmt::format("computedIU{}", exprCount++);
     }
+
+    std::string translateTablePredicateOperand(nlohmann::json& expr){
+        const std::string& type = expr["expression"];
+        if (type == "iuref"){
+            IU iu(expr["iu"]);
+            return fmt::format("TablePredicateOperand::column({})", iu.name);
+        }else if (type == "const"){
+            Expr constVal = extractConstValue(expr["value"]);
+            return fmt::format("TablePredicateOperand::constant<{}>({})", tname(constVal.type) , constVal.formatted);
+        }else{
+            throw std::runtime_error("Wrong predicate " + type + " for VectorizedExpression");
+        }
+    }
 public:
     Expression(const nlohmann::json& json, std::string iuName = "") : expr(json), iu(initIu(iuName)){}
 
@@ -274,5 +285,32 @@ public:
 
     std::string compile() const {
         return translateExpression(expr).formatted;
+    }
+
+    std::optional<std::string> compileVectorized() {
+        const std::string& type = expr["expression"];
+        if (type == "compare"){
+            const std::string& kind = expr["direction"];
+            std::string predKind = "pred::Kind::";
+            if (kind == "="){
+                predKind += "Equal";
+            }else if (kind == "<>"){
+                predKind += "NotEqual";
+            }else if (kind == "<"){
+                predKind += "LessThan";
+            }else if (kind == "<="){
+                predKind += "LessThanEqual";
+            }else if (kind == ">"){
+                predKind += "GreaterThan";
+            }else if (kind == ">="){
+                predKind += "GreaterThanEqual";
+            }else{
+                throw std::runtime_error("Unknown direction " + kind);
+            }
+            return fmt::format("make_unique<TablePredicateExp>({}, {}, {})", predKind, 
+                translateTablePredicateOperand(expr["left"]), translateTablePredicateOperand(expr["right"]));
+        }else{
+            return std::nullopt;
+        }
     }
 };

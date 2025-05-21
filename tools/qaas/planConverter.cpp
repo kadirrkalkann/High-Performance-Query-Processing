@@ -25,6 +25,8 @@
 int Expression::exprCount = 0;
 int Operator::operatorCount = 0;
 int TableScan::selCount = 0;
+bool TableScan::USE_PQLITE = false;
+bool TableScan::VECTORIZED_EXPRESSIONS = false;
 std::string TableScan::largestTable = "";
 size_t TableScan::cardinality;
 std::unordered_map<std::string, p2c::Type> IU::knownTypes = {};
@@ -60,12 +62,20 @@ std::unique_ptr<Operator> translateOperator(const nlohmann::json& op) {
 }
 
 int main(int argc, char** argv) {
-    assert(argc == 2);
+    assert(argc == 2 || argc == 3);
+    
     std::string folder = "queries/definitions/";
     folder += argv[1];
     std::string query = loadFileToString(folder + "/definition.sql");
-    auto map = UmbraWebInterfaceConnector::getPlan(query);
+
+    int mode = 0;
+    if (argc == 3){
+        mode = atoi(argv[2]);
+    }
+    TableScan::USE_PQLITE = mode > 0;
+    TableScan::VECTORIZED_EXPRESSIONS = mode > 1;
     
+    auto map = UmbraWebInterfaceConnector::getPlan(query);
     auto j = nlohmann::json::parse(map);
     const auto& step = j["optimizersteps"][6]["plan"];
     auto rootOperator = translateOperator(step["plan"]);
