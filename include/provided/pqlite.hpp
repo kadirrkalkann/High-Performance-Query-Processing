@@ -1,0 +1,495 @@
+#pragma once
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <functional>
+#include <iostream>
+#include <span>
+#include <string_view>
+#include <vector>
+
+#include "io.hpp"
+#include "types.hpp"
+#include "encoding.hpp"
+#include "compression.hpp"
+
+/// 'parquet lite'
+namespace pqlite {
+
+/// header at the beginning of the file
+class PQLHeader;
+/// header in each row group
+class PQLRowGroup;
+/// column parts in each row group
+class PQLColumnChunk;
+/// footer at the end of the file
+class PQLFooter;
+/// overall file
+class PQLiteFile;
+
+
+/// various utilities for encoding/decoding
+namespace detail {
+/// align the given pointer to alignof(T)
+template <typename T, typename C>
+void align(C*& cursor) {
+  cursor = std::bit_cast<C*>((reinterpret_cast<size_t>(cursor) + alignof(T) - 1) & -alignof(T));
+}
+/// round up the given value to the next multiple of granularity
+static constexpr size_t round_to_next(size_t value, uint64_t granularity) {
+  auto mod = (value % granularity);
+  return mod ? value - mod + granularity : value;
+}
+/// round up the given value to the next multiple of granularity
+template <size_t granularity>
+static constexpr size_t round_to_next(size_t value) {
+  return round_to_next(value, granularity);
+}
+/// extend from this to prevent copying
+struct no_copy {
+  no_copy() = default;
+  no_copy(const no_copy&) = delete;
+  no_copy& operator=(const no_copy&) = delete;
+};
+/// extend from this to prevent moving
+struct no_move {
+  no_move() = default;
+  no_move(no_move&&) = delete;
+  no_move& operator=(no_move&&) = delete;
+};
+}  // namespace detail
+
+
+struct PQLHeader {
+  char version[16];
+  size_t footer_offset;
+  size_t file_size;
+};
+
+struct PQLColumnChunk {
+  size_t size_bytes;
+  PQLEncoding encoding;
+  p2c::Type type;
+  alignas(std::max_align_t) std::byte data[];
+};
+using ColumnChunkWriter = std::function<void(PQLColumnChunk&)>;
+
+struct PQLRowGroup : detail::no_copy, detail::no_move {
+    size_t columns;
+    size_t rows;
+    struct {
+        size_t chunk_offsets; // Array of (columns+1) offsets into chunk_data
+        size_t chunk_data;
+    } offsets;
+    std::byte data[];
+
+public:
+    // returns the number of columns
+    [[nodiscard]] size_t column_count() const { return columns; }
+
+    // returns the number of rows
+    [[nodiscard]] size_t row_count() const { return rows; }
+
+    // access a specific column chunk by index
+    // returns a pointer to the PQLColumnChunk structure within this row group
+    [[nodiscard]] const PQLColumnChunk* column_chunk_at(size_t i) const {
+        auto offsets_ptr = reinterpret_cast<const unsigned*>(data + offsets.chunk_offsets);
+        auto chunk_base  = data + offsets.chunk_data;
+
+        size_t start = offsets_ptr[i];
+        return reinterpret_cast<const PQLColumnChunk*>(chunk_base + start);
+    }
+
+    // iterator over column chunks
+    struct ColumnChunkIterator {
+        const PQLRowGroup* group;
+        size_t idx;
+
+        using value_type = const PQLColumnChunk*;
+        using difference_type = std::ptrdiff_t;
+        using pointer = const PQLColumnChunk*;
+        using reference = const PQLColumnChunk*;
+        using iterator_category = std::forward_iterator_tag;
+
+        reference operator*() const {
+            return group->column_chunk_at(idx);
+        }
+
+        ColumnChunkIterator& operator++() {
+            ++idx;
+            return *this;
+        }
+
+        ColumnChunkIterator operator++(int) {
+            ColumnChunkIterator tmp = *this;
+            ++(*this);
+            return tmp;
+        }
+
+        bool operator==(const ColumnChunkIterator& other) const {
+            return group == other.group && idx == other.idx;
+        }
+    };
+
+    [[nodiscard]] ColumnChunkIterator begin() const {return ColumnChunkIterator{this, 0};}
+    [[nodiscard]] ColumnChunkIterator end() const {return ColumnChunkIterator{this, column_count()};}
+
+    static PQLRowGroup& writeAt(std::byte*& cursor, size_t rows, std::span<ColumnChunkWriter> columns) {
+        // layout:
+        // [offset array of unsigned (columns+1)]
+        // [PQLColumnChunk 1: size_bytes, encoding, data...]
+        // [PQLColumnChunk 2: ...]
+        // ...
+        detail::align<PQLRowGroup>(cursor);
+        auto group_ptr = reinterpret_cast<PQLRowGroup*>(cursor);
+        group_ptr->columns = columns.size();
+        group_ptr->rows = rows; // set later
+
+        // offsets array:
+        // we store (columns+1) offsets, where offsets[i] points to the start of chunk i
+        // within chunk_data. offsets[0] = 0 by definition.
+        auto offsets_ptr = reinterpret_cast<unsigned*>(group_ptr->data);
+        detail::align<unsigned>(offsets_ptr);
+
+        offsets_ptr[0] = 0;
+
+        // write out column chunks
+        auto chunk_data_start = reinterpret_cast<std::byte*>(offsets_ptr + (columns.size() + 1));
+        detail::align<PQLColumnChunk>(chunk_data_start);
+
+        auto chunk_data_ptr = chunk_data_start;
+        unsigned current_offset = 0;
+
+        for (size_t i = 0; i < columns.size(); ++i) {
+            // write PQLColumnChunk header
+            auto chunk_ptr = reinterpret_cast<PQLColumnChunk*>(chunk_data_ptr);
+            detail::align<PQLColumnChunk>(chunk_ptr);
+
+            // write chunk data using the provided writer
+            columns[i](*chunk_ptr);
+
+            // advance pointers
+            auto chunk_total_size = static_cast<unsigned>(detail::round_to_next<alignof(PQLColumnChunk)>(sizeof(PQLColumnChunk) + chunk_ptr->size_bytes));
+
+            current_offset += chunk_total_size;
+            chunk_data_ptr += chunk_total_size;
+            offsets_ptr[i + 1] = current_offset;
+        }
+
+        // update cursor
+        cursor = chunk_data_ptr;
+
+        // set offsets in the row group
+        auto base_byte = reinterpret_cast<std::byte*>(group_ptr->data);
+        group_ptr->offsets.chunk_offsets = reinterpret_cast<std::byte*>(offsets_ptr) - base_byte;
+        group_ptr->offsets.chunk_data    = reinterpret_cast<std::byte*>(chunk_data_start) - base_byte;
+
+        return *group_ptr;
+    }
+
+    // static size_t estimateOnDiskSize(std::span<const PQLInMemoryColumnChunk> columns) {
+    //     size_t total = (columns.size() + 1) * sizeof(unsigned);
+    //     total += columns.size() * (alignof(PQLColumnChunk) + sizeof(PQLColumnChunk));
+    //     for (auto& c : columns) { total += c.size_bytes; }
+    //     return total;
+    // }
+
+};
+
+class PQLFooter : detail::no_copy, detail::no_move {
+    size_t rowgroups;
+    size_t columns;
+    struct {
+        size_t column_name_offsets; // Array of offsets into column_names block
+        size_t column_names;        // All column names concatenated
+        size_t row_group_meta;      // Row group metadata
+    } offsets;
+    std::byte data[];
+
+public:
+    /// we only store the offset of the row group for now
+    /// but can be extended in the future, as long as file_offset
+    /// remains the first field
+    struct RowGroupMeta {
+        size_t file_offset;
+    };
+
+    // the number of columns
+    [[nodiscard]] size_t column_count() const { return columns; }
+
+    // the number of row groups
+    [[nodiscard]] size_t row_group_count() const { return rowgroups; }
+
+    // access a specific column name by index
+    [[nodiscard]] std::string_view column_name_at(size_t i) const {
+        // offsets array: column_count()+1 offsets (0-based start)
+        auto offsets_ptr = reinterpret_cast<const unsigned*>(data + offsets.column_name_offsets);
+        auto names_ptr   = reinterpret_cast<const char*>(data + offsets.column_names);
+
+        size_t start = offsets_ptr[i];
+        size_t end   = offsets_ptr[i + 1];
+        return {names_ptr + start, end - start};
+    }
+
+    // column name iterator
+    struct ColumnIterator {
+        const PQLFooter* footer;
+        size_t idx;
+
+        using value_type = std::string_view;
+        using difference_type = std::ptrdiff_t;
+        using pointer = const value_type*;
+        using reference = value_type;
+        using iterator_category = std::forward_iterator_tag;
+
+        reference operator*() const {
+            return footer->column_name_at(idx);
+        }
+
+        ColumnIterator& operator++() {
+            ++idx;
+            return *this;
+        }
+
+        ColumnIterator operator++(int) {
+            ColumnIterator tmp = *this;
+            ++(*this);
+            return tmp;
+        }
+
+        bool operator==(const ColumnIterator& other) const {
+            return footer == other.footer && idx == other.idx;
+        }
+
+        bool operator!=(const ColumnIterator& other) const {
+            return !(*this == other);
+        }
+    };
+
+    [[nodiscard]] ColumnIterator begin() const {return ColumnIterator{this, 0};}
+
+    [[nodiscard]] ColumnIterator end() const {return ColumnIterator{this, column_count()};}
+
+    size_t row_group_file_offset(unsigned int row_group) {
+        auto row_group_meta_ptr = reinterpret_cast<const RowGroupMeta*>(data + offsets.row_group_meta);
+        return row_group_meta_ptr[row_group].file_offset;
+    }
+
+    static PQLFooter& writeAt(std::byte*& cursor,
+                              std::span<std::string_view> column_names,
+                              std::span<size_t> row_group_offsets) {
+        static_assert(sizeof(PQLFooter) ==
+                      sizeof(std::declval<PQLFooter>().rowgroups) +
+                      sizeof(std::declval<PQLFooter>().columns) +
+                      sizeof(std::declval<PQLFooter>().offsets),
+                      "PQLFooter layout does not match expectation");
+
+        detail::align<PQLFooter>(cursor);
+        auto footer_ptr = reinterpret_cast<PQLFooter*>(cursor);
+
+        // set basic fields
+        footer_ptr->rowgroups = row_group_offsets.size();
+        footer_ptr->columns   = column_names.size();
+
+        // layout in data:
+        // [column offsets array (columns+1) of unsigned] [concatenated column names] [row_group_meta array]
+
+        // write column offsets
+        auto column_offsets_ptr = reinterpret_cast<unsigned*>(footer_ptr->data);
+        column_offsets_ptr[0] = 0;
+        unsigned total_length = 0;
+        for (size_t i = 0; i < column_names.size(); ++i) {
+            total_length += static_cast<unsigned>(column_names[i].size());
+            column_offsets_ptr[i + 1] = total_length;
+        }
+
+        // write column names
+        auto column_names_ptr = reinterpret_cast<char*>(column_offsets_ptr + column_names.size() + 1);
+        for (const auto& col : column_names) {
+            std::memcpy(column_names_ptr, col.data(), col.size());
+            column_names_ptr += col.size();
+        }
+
+        // write row group meta
+        auto row_group_meta_base = reinterpret_cast<RowGroupMeta*>(column_names_ptr);
+        detail::align<RowGroupMeta>(row_group_meta_base);
+        auto row_group_meta_ptr = row_group_meta_base;
+        for (auto offset : row_group_offsets) {
+            // std::cout << "writing row group offset " << offset << std::endl;
+            row_group_meta_ptr->file_offset = offset;
+            ++row_group_meta_ptr;
+        }
+
+        // update cursor
+        cursor = reinterpret_cast<std::byte*>(row_group_meta_ptr);
+
+        // set offsets
+        auto base_byte = footer_ptr->data;
+        footer_ptr->offsets.column_name_offsets = reinterpret_cast<std::byte*>(column_offsets_ptr) - base_byte;
+        footer_ptr->offsets.column_names        = reinterpret_cast<std::byte*>(column_offsets_ptr + column_names.size() + 1) - base_byte;
+        footer_ptr->offsets.row_group_meta      = reinterpret_cast<std::byte*>(row_group_meta_base) - base_byte;
+
+        return *footer_ptr;
+    }
+
+    static size_t estimateOnDiskSize(std::span<std::string_view> column_names, size_t rowgroup_count) {
+        size_t total = sizeof(PQLFooter);
+        total += (column_names.size() + 1) * sizeof(unsigned);
+        size_t names_len = 0;
+        for (auto& col : column_names) names_len += col.size();
+        total += names_len;
+        total += alignof(PQLFooter::RowGroupMeta) + rowgroup_count * sizeof(PQLFooter::RowGroupMeta);
+        return total;
+    }
+};
+
+class PQLiteFile : detail::no_copy, detail::no_move {
+    PQLHeader header;
+    std::byte data[];
+public:
+
+    PQLHeader& getHeader() { return header; }
+    void setHeader(PQLFooter* footer, size_t file_size) {
+        static constexpr std::string version = "PQLite 1.0";
+        static_assert(version.size() < sizeof(header.version), "Version string too long");
+        std::memcpy(header.version, version.data(), version.size());
+        header.footer_offset = reinterpret_cast<std::byte*>(footer) - data;
+        header.file_size = file_size;
+        assert(header.footer_offset < file_size);
+    }
+
+    PQLFooter& getFooter() {
+        return *reinterpret_cast<PQLFooter*>(data + header.footer_offset);
+    }
+
+    PQLFooter& metadata() { return getFooter(); }
+
+    PQLRowGroup& getRowGroup(unsigned row_group) {
+       auto offset = getFooter().row_group_file_offset(row_group);
+       return *reinterpret_cast<PQLRowGroup*>(data + offset);
+    }
+
+private:
+    std::byte* raw() {
+        return data;
+    }
+};
+
+using PQLFileReader = p2c::FileMapping<PQLiteFile>;
+
+class PQLFileWriter : detail::no_copy, detail::no_move {
+    int fd_;
+    ssize_t max_file_size_;
+    std::byte* current_;
+    std::byte* base_, *data_start;
+    ssize_t committed_size_;
+    std::vector<size_t> row_group_offsets_;
+public:
+    explicit PQLFileWriter(const char* filename, ssize_t max_file_size = 1LL << 40) // 1TB by default
+        : fd_(-1), max_file_size_(max_file_size), current_(nullptr), base_(nullptr), committed_size_(0)
+    {
+        fd_ = ::open(filename, O_RDWR | O_CREAT | O_TRUNC, 0644);
+        if (fd_ < 0) {
+            std::perror("open");
+            std::exit(1);
+        }
+
+        // reserve a large virtual address space region without committing physical memory
+        void* reserved = ::mmap(nullptr, max_file_size_, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        ::madvise(reserved, max_file_size_, MADV_HUGEPAGE); // hint for huge pages
+        if (reserved == MAP_FAILED) {
+            std::perror("mmap reserve");
+            std::exit(1);
+        }
+
+        // initially, commit a small portion of this space as the file mapping.
+        // start small, say 2MB (= hugepage size), and expand on demand.
+        ssize_t initial_size = 2ul * 1024 * 1024;
+        if (::ftruncate(fd_, initial_size) != 0) {
+            std::perror("ftruncate");
+            std::exit(1);
+        }
+
+        void* file_mapping = ::mmap(reserved, initial_size, PROT_READ | PROT_WRITE,
+                                    MAP_SHARED | MAP_FIXED, fd_, 0);
+        if (file_mapping == MAP_FAILED) {
+            std::perror("mmap file");
+            std::exit(1);
+        }
+
+        base_ = reinterpret_cast<std::byte*>(file_mapping);
+        data_start = base_ + sizeof(PQLiteFile);
+        current_ = data_start; // ensure space for file header
+        committed_size_ = initial_size;
+    }
+
+    ~PQLFileWriter() {
+        if (base_) {
+            ::msync(base_, committed_size_, MS_SYNC);
+            ::munmap(base_, max_file_size_);
+        }
+        if (fd_ >= 0) {
+            ::close(fd_);
+        }
+    }
+
+    void addRowGroup(std::span<ColumnChunkWriter> columns, size_t rows, size_t est_on_disk_size) {
+        ensureSpace(est_on_disk_size);
+
+        std::byte* write_start = current_;
+        PQLRowGroup::writeAt(current_, rows, columns); // returns row group, but we don't need it
+        // size_t written = current_ - write_start;
+
+        row_group_offsets_.push_back(static_cast<size_t>(write_start - data_start));
+    }
+
+    void finalizeFooter(std::span<std::string_view> column_names) {
+        ensureSpace(PQLFooter::estimateOnDiskSize(column_names, row_group_offsets_.size()));
+
+        // std::byte* write_start = current_;
+        auto& footer = PQLFooter::writeAt(current_, column_names, std::span(row_group_offsets_));
+        // size_t written = current_ - write_start;
+
+        // resize file to the final size
+        auto final_size = static_cast<ssize_t>(current_ - base_);
+        if (::ftruncate(fd_, final_size) != 0) {
+            std::perror("ftruncate final");
+            std::exit(1);
+        }
+        fileView().setHeader(&footer, final_size);
+    }
+
+private:
+    PQLiteFile& fileView() {
+        return *reinterpret_cast<PQLiteFile*>(base_);
+    }
+
+    void ensureSpace(size_t needed) {
+        auto used = static_cast<ssize_t>(current_ - base_);
+        ssize_t required = used + needed;
+        if (required > committed_size_) {
+            // expand the file and mmap region
+            // increase by a factor or just go straight to required
+            ssize_t new_size = committed_size_;
+            while (new_size < required) {
+                new_size *= 2;
+                if (new_size > max_file_size_) {
+                    throw std::runtime_error("Exceeded max_file_size");
+                }
+            }
+            if (::ftruncate(fd_, new_size) != 0) {
+                throw std::runtime_error("ftruncate expand");
+            }
+            // remap the expanded file region on top of the reserved space
+            void* remap = ::mmap(base_, new_size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_FIXED, fd_, 0);
+            if (remap == MAP_FAILED) {
+                throw std::runtime_error("mmap remap");
+            }
+            base_ = reinterpret_cast<std::byte*>(remap);
+            current_ = base_ + used;
+            committed_size_ = new_size;
+        }
+    }
+};
+
+}  // namespace pqlite

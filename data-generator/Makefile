@@ -4,8 +4,8 @@
 # @file
 # @version 0.1
 COMPILER = g++
-INC_DIR = ../include/provided
-FLAGS = -Wall -std=c++20 -pthread -mavx2 -I$(INC_DIR) 
+INC_DIR = ../include
+FLAGS = -Wall -std=c++20 -pthread -mavx2 -I$(INC_DIR) -I$(INC_DIR)/provided
 DEBUG_FLAGS = -g -fno-omit-frame-pointer -fsanitize=address -O0
 RELEASE_FLAGS = -O3
 

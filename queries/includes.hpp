@@ -12,6 +12,7 @@
 #include "operators/Selection.hpp"
 #include "operators/Sort.hpp"
 #include "operators/TopK.hpp"
+#include "operators/VectorScan.hpp"
 #include "output.hpp"
 
 using namespace std;
