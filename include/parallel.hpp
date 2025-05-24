@@ -10,6 +10,7 @@
 #include <memory>
 #include <cstddef>
 #include <cassert>
+#include <array>
 
 namespace hpqp {
 
@@ -86,7 +87,7 @@ class enumerable_thread_specific {
     }
 }
 
-  Iterator begin() { return Iterator(data.begin()); } // These allow iteration over the local instances from different threads after all parallel work is complete
+  Iterator begin()  { return Iterator(data.begin()); } // These allow iteration over the local instances from different threads after all parallel work is complete
   Iterator end() { return Iterator(data.end()); }
 };
 
@@ -168,6 +169,13 @@ struct ThreadLocalBuffer {
     const std::vector<std::unique_ptr<Buffer<TupleFormat>, BufferDeleter<TupleFormat>>>& buffers() const { //Accessor to retrieve the completed buffers for reading.
         return old_buffers;
     }
+
+    size_t getTupleCount() const {
+    size_t count = 0;
+    for (const auto& buffer : old_buffers)
+        count += buffer->count;
+    return count;   
+    }
 };
 
 
@@ -193,7 +201,145 @@ public:
 
     auto begin() { return locals.begin(); } //Allows access to all buffers for merging or output
     auto end() { return locals.end(); }
+
+    size_t getTupleCount() const {
+    size_t total = 0;
+    auto& nonConstLocals = const_cast<decltype(locals)&>(locals);
+    for (const auto& threadBuffer : nonConstLocals)
+        total += threadBuffer.getTupleCount();
+    return total;
+}
+
+
 };
+
+
+
+
+
+
+
+// Fixed-size local hash table designed for L1 cache
+
+template <typename Key, typename Value, size_t Capacity = 1024>
+struct LocalHashTable {
+    struct Entry {
+        Key key;
+        Value value;
+        bool valid = false;
+    };
+
+    std::array<Entry, Capacity> entries;
+    size_t entryCount = 0;
+
+    std::function<size_t(const Key&)> hasher = std::hash<Key>{};
+    std::function<bool(const Key&, const Key&)> key_equal = std::equal_to<Key>{};
+
+    void insert(const Key& k, const Value& v) {
+        size_t pos = hasher(k) % Capacity;
+        for (size_t i = 0; i < Capacity; ++i) {
+            size_t idx = (pos + i) % Capacity;
+            Entry& e = entries[idx];
+
+            if (!e.valid) {
+                e.key = k;
+                e.value = v;
+                e.valid = true;
+                ++entryCount;
+                return;
+            }
+
+            if (key_equal(e.key, k)) {
+                e.value = v;
+                return;
+            }
+        }
+        // Table full — must be evicted externally
+    }
+
+    Value* find(const Key& k) {
+        size_t pos = hasher(k) % Capacity;
+        for (size_t i = 0; i < Capacity; ++i) {
+            size_t idx = (pos + i) % Capacity;
+            Entry& e = entries[idx];
+
+            if (!e.valid)
+                return nullptr;
+
+            if (key_equal(e.key, k))
+                return &e.value;
+        }
+        return nullptr;
+    }
+
+    bool isFull() const {
+        return entryCount >= Capacity;
+    }
+
+    template <typename EmitFn>
+    void evict_to(EmitFn emit_fn) {
+        for (auto& e : entries) {
+            if (e.valid) {
+                emit_fn(e.key, e.value);
+                e.valid = false;
+            }
+        }
+        entryCount = 0;
+    }
+
+    void clear() {
+        for (auto& e : entries)
+            e.valid = false;
+        entryCount = 0;
+    }
+};
+
+
+
+
+// Parallel partitioned tuple buffer
+// Each thread holds N partitions (N ThreadLocalBuffers)
+// After finalize(), each partition id can be accessed across all threads
+
+template <typename TupleFormat, size_t NumPartitions = 1024>
+class ParallelPartitionBuffer {
+    using PartitionArray = std::vector<ThreadLocalBuffer<TupleFormat>>;
+
+   
+
+    size_t allocSize;
+    size_t tupleSize;
+    enumerable_thread_specific<PartitionArray> partitionedLocals;
+public:
+    ParallelPartitionBuffer(size_t alloc_size = 64 * 1024, size_t tuple_size = sizeof(TupleFormat))
+        : allocSize(alloc_size), tupleSize(tuple_size),
+          partitionedLocals([=]() {
+              PartitionArray arr;
+              arr.reserve(NumPartitions); // optional, for performance
+              for (size_t i = 0; i < NumPartitions; ++i)
+                  arr.emplace_back(alloc_size, tuple_size); // Construct each with args
+              return arr;
+          }) {}
+
+    ThreadLocalBuffer<TupleFormat>& local(size_t partitionId) {
+        return partitionedLocals.local()[partitionId];
+    }
+
+    void finalize() {
+        for (auto& arr : partitionedLocals)
+            for (auto& buf : arr)
+                buf.finalize();
+    }
+
+    auto begin() { return partitionedLocals.begin(); }
+    auto end() { return partitionedLocals.end(); }
+
+    
+};
+
+
+
+
 
 
 
