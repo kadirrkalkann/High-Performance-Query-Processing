@@ -13,4 +13,4 @@ mkdir -p input
 ) || exit $?
 # convert csv data to binary
 make
-./all.out input format
+./all.out input $format
