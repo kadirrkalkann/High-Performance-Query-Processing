@@ -84,8 +84,8 @@ struct InnerJoin : public HashJoin {
           // Finalize tuple buffer
         fmt::print("{}.finalize();\n", tupleBufVar);
 
-
-        fmt::print("std::vector<{}*> entriesVec;\n", HashEntry);
+        auto entrypointersVec = genVar("entrypointersVec");
+        fmt::print("std::vector<{}*> {};\n", HashEntry,entrypointersVec);
 
         genBlock(fmt::format("for (const auto& threadBuffer : {})", tupleBufVar), [&]() {
             genBlock("for (const auto& buf : threadBuffer.buffers())", [&]() {
@@ -93,7 +93,7 @@ struct InnerJoin : public HashJoin {
                 fmt::print("{}* entries = reinterpret_cast<{}*>(const_cast<hpqp::Buffer<{}>*>(buffer) + 1);\n",
                         HashEntry, HashEntry, HashEntry);
                 genBlock("for (size_t i = 0; i < buffer->count; ++i)", [&]() {
-                    fmt::print("entriesVec.push_back(&entries[i]);\n");
+                    fmt::print("{}.push_back(&entries[i]);\n",entrypointersVec );
                 });
             });
         });
@@ -103,9 +103,9 @@ struct InnerJoin : public HashJoin {
         fmt::print("std::vector<std::atomic<{}*>> {}(1 << 20);\n", HashEntry, ht.varname);
 
 
-        genBlock("parallel_for(BlockedRange{0, entriesVec.size()}, [&](BlockedRange r)", [&]() {
+        genBlock(fmt::format("parallel_for(BlockedRange{{0, {}.size()}}, [&](BlockedRange r)", entrypointersVec), [&]() {
             genBlock("for (size_t i = r.begin; i < r.end; ++i)", [&]() {
-                fmt::print("{}* current = entriesVec[i];\n", HashEntry);
+                fmt::print("{}* current = {}[i];\n", HashEntry, entrypointersVec);
 
                 fmt::print("// Hash key from the tuple\n");
 
