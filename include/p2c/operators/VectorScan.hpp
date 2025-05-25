@@ -33,16 +33,57 @@ struct VectorScan : public Operator {
         for (auto& iu : attributes) result.add(&iu);
         return result;
     }
+    
+    
+    void produce(const IUSet& required, ConsumerFn consume, MorselInitFn init) override {
+        genBlock(fmt::format("parallel_for(BlockedRange{{0, db.num_rowgroups(\"{}\")}}, [&](BlockedRange rowgroups)", relName), [&] {
+        fmt::print("PQLScan scan(db, \"{}\");\n", relName);
+        init();  // downstream init
 
-    void produce(const IUSet& required, ConsumerFn consume) override {
-        throw std::runtime_error("VectorScan::produce not implemented");
+        genBlock("for (size_t rgid = rowgroups.begin; rgid < rowgroups.end; ++rgid)", [&] {
+            // Load columns
+            for (IU* iu : required) {
+                fmt::print("auto col_{} = scan.get_column_chunk<{}>(rgid, {});\n",
+                        iu->varname, tname(iu->type), getColumnIndexExpr(*iu));
+            }
+
+            fmt::print("size_t rowCount = scan.rows_in_rowgroup(rgid);\n");
+
+            // Loop over rows in the row group
+            genBlock("for (size_t i = 0; i < rowCount; ++i)", [&] {
+                for (IU* iu : required) {
+                    provideIU(iu, fmt::format("col_{}[i]", iu->varname));
+                }
+                consume();  // downstream consume
+            });
+        });
+    });
+    fmt::print(");\n");  // end of parallel_for
     }
 
-    IU* getIU(const std::string& attName) {
+     IU* getIU(const std::string& attName) {
         for (IU& iu : attributes)
             if (iu.name == attName) return &iu;
         throw;
     }
+
+    private:
+    int getColumnIndex(const std::string& column_name) const {
+        int idx = 0;
+        for (const auto& col : TPCH::schema.at(relName)) {
+            if (col.first == column_name) return idx;
+            ++idx;
+        }
+        throw std::runtime_error("Column not found in schema");
+    }
+
+    std::string getColumnIndexExpr(const IU& iu) const {
+        return std::to_string(getColumnIndex(iu.name));
+    }
+
+    
+
+   
 };
 
 } // namespace p2c
