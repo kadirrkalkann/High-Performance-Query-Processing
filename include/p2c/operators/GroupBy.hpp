@@ -236,18 +236,27 @@ struct GroupBy : public Operator {
     genBlock("parallel_for(BlockedRange{0, tuplePointers.size()}, [&](BlockedRange r)", [&]() {
 
         fmt::print("auto& localHT = {}.local();\n", varname);
+        //fmt::print("std::cout << \"[debug] localHT is full, evicting...\" << std::endl;\n");
 
-        
+        // << tuplePointers.size() << std::endl;\n");
+         
+
 
         auto iVar = genVar("i");
 
         genBlock(fmt::format("for (size_t {} = r.begin; {} < r.end; ++{})", iVar, iVar, iVar), [&]() {
 
+            
+
+
             genBlock("if (localHT.isFull())", [&]() {
+
+              //fmt::print("std::cout << \"[Thread \" << std::this_thread::get_id() << \"] LOCAL HT FULL at entryCount = \"\n");
+        //fmt::print("          << localHT.entryCount << \", evicting...\" << std::endl;\n");
     fmt::print("localHT.evict_to([&](const auto& k, const auto& v) {{\n");
 
     fmt::print("size_t hash = std::hash<std::tuple<{}>>{{}}(k);\n", formatTypes(groupKeyIUs.v));
-    fmt::print("    size_t partitionId = hash >> (64 - 10); // 1024 partitions = top 10 bits\n");
+    fmt::print("    size_t partitionId = hash >> (64-8); // 256 partitions 8 bits\n");
     fmt::print("    auto& buf = parallelpartitionbuffer36.local(partitionId);\n");
     fmt::print("    char* raw = buf.storeTuple();\n");
 
@@ -278,6 +287,9 @@ struct GroupBy : public Operator {
             for (size_t i = 0; i < groupKeyIUs.v.size(); ++i)
                 keyElems.push_back(fmt::format("std::get<{}>(input)", i));
             fmt::print("auto key = std::make_tuple({});\n", fmt::join(keyElems, ", "));
+
+            //fmt::print("std::cout << \"[insert] key = \" << std::get<0>(key) << \", \" << std::get<1>(key) << std::endl;\n");
+
 
             fmt::print("auto* agg = localHT.find(key);\n");
 
@@ -344,6 +356,9 @@ struct GroupBy : public Operator {
 
   // Finalize materialization
     fmt::print("{}.finalize();\n", parallelpartitionbuffer);
+
+    fmt::print("// 256 * max(1, estimated_keys / 256)\n");
+
   
     
 

@@ -21,10 +21,40 @@ struct BlockedRange {
 
 void parallel_for( BlockedRange range, const std::function<void(BlockedRange)>& cb) {
 
-    size_t threads = std::thread::hardware_concurrency(); //number of hardware threads.
-    if (threads == 0) threads = 4; // fallback
-    
+    //size_t threads = std::thread::hardware_concurrency(); //number of hardware threads.
+    //if (threads == 0) threads = 4; // fallback
+    size_t threads =2;
     const size_t morsel_size = 100000;  // one morsel size
+    std::atomic<size_t> next(range.begin);
+
+    std::vector<std::thread> workers;
+
+    for (size_t t = 0; t < threads; ++t) {
+        workers.emplace_back([&, t]() {
+            while (true) {
+                size_t start = next.fetch_add(morsel_size);
+                if (start >= range.end) // completed
+                    break;
+
+                size_t end = std::min(start + morsel_size, range.end);
+                cb(BlockedRange{start, end});
+            }
+        });
+    }
+
+    for (auto& thread : workers)
+        thread.join();
+
+    // Add this to make sure everything is visible globally:
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+}
+
+void parallel_for_partitions( BlockedRange range, const std::function<void(BlockedRange)>& cb) {
+
+    //size_t threads = std::thread::hardware_concurrency(); //number of hardware threads.
+    //if (threads == 0) threads = 4; // fallback
+    size_t threads =2;
+    const size_t morsel_size = 4;  // one morsel size
     std::atomic<size_t> next(range.begin);
 
     std::vector<std::thread> workers;
@@ -221,7 +251,7 @@ public:
 
 // Fixed-size local hash table designed for L1 cache
 
-template <typename Key, typename Value, size_t Capacity = 1024>
+template <typename Key, typename Value, size_t Capacity = 2>
 struct LocalHashTable {
     struct Entry {
         Key key;
@@ -315,7 +345,7 @@ public:
         : allocSize(alloc_size), tupleSize(tuple_size),
           partitionedLocals([=]() {
               PartitionArray arr;
-              arr.reserve(NumPartitions); // optional, for performance
+              arr.reserve(NumPartitions); 
               for (size_t i = 0; i < NumPartitions; ++i)
                   arr.emplace_back(alloc_size, tuple_size); // Construct each with args
               return arr;
