@@ -168,46 +168,37 @@ struct LeftAntiJoin : public HashJoin {
         }, init);
 
 
-        auto entryVec = genVar("entryVec");
-
-
-        fmt::print("std::vector<{}*> {};\n",HashEntry,entryVec);
-
-
-        genBlock(fmt::format("for (auto& bucket : {})", ht.varname), [&]() {
-            fmt::print("{}* entry = bucket.load();\n", HashEntry);
-
-            genBlock("while (entry)", [&]() {
-                fmt::print("{}.push_back(entry);\n", entryVec);
-                fmt::print("entry = entry->next.load();\n");
-            });
-        });
 
 
 
        
 
         // Emit parallel for
-        genBlock(fmt::format("parallel_for(BlockedRange{{0, {}.size()}}, [&](BlockedRange r)", entryVec), [&]() {
+        genBlock(fmt::format("parallel_for(BlockedRange{{0, {}.size()}}, [&](BlockedRange r)", ht.varname), [&]() {
 
         init(); // morsel init inside thread
         auto iVar = genVar("i");
         genBlock(fmt::format("for (size_t {} = r.begin; {} < r.end; ++{})", iVar, iVar, iVar), [&]() {
-        fmt::print("{}* entry = {}[{}];\n",HashEntry,entryVec, iVar);
-        genBlock("if (!entry->marked.load(std::memory_order_acquire))", [&]() {
-            unsigned payloadOffset = leftKeyIUs.size();
-            unsigned count = 0;
-            for (IU* iu : leftPayloadIUs)
-                provideIU(iu, fmt::format("std::get<{}>(entry->data)", payloadOffset + count++));
+        fmt::print("{}* entry = {}[{}].load();\n",HashEntry,ht.varname, iVar);
+        genBlock("while (entry)", [&]() {
 
-            for (unsigned i = 0; i < leftKeyIUs.size(); ++i) {
-                IU* iu = leftKeyIUs[i];
-                if (required.contains(iu))
-                    provideIU(iu, fmt::format("std::get<{}>(entry->data)", i));
-            }
+                genBlock("if (!entry->marked.load(std::memory_order_acquire))", [&]() {
+                    unsigned payloadOffset = leftKeyIUs.size();
+                    unsigned count = 0;
+                    for (IU* iu : leftPayloadIUs)
+                        provideIU(iu, fmt::format("std::get<{}>(entry->data)", payloadOffset + count++));
 
-            consume();
-        });
+                    for (unsigned i = 0; i < leftKeyIUs.size(); ++i) {
+                        IU* iu = leftKeyIUs[i];
+                        if (required.contains(iu))
+                            provideIU(iu, fmt::format("std::get<{}>(entry->data)", i));
+                    }
+
+                    consume();
+                });
+                
+                fmt::print("entry = entry->next.load();\n");
+            });
         });
         });
         fmt::print(");\n");
