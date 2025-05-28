@@ -75,29 +75,22 @@ struct LeftAntiJoin : public HashJoin {
 
          // Finalize tuple buffer
         fmt::print("{}.finalize();\n", tupleBufVar);
-    
-        auto entrypointersVec = genVar("entrypointersVec");
-        fmt::print("std::vector<{}*> {};\n", HashEntry,entrypointersVec);
 
-        genBlock(fmt::format("for (const auto& threadBuffer : {})", tupleBufVar), [&]() {
+        fmt::print("// spread threadlocalbuffers to available threads \n");
+
+        
+        fmt::print("std::vector<std::atomic<{}*>> {}(1 << 20);\n", HashEntry, ht.varname);
+        genBlock(fmt::format("parallel_for_threadbuffers<{}>({}, [&](const ThreadLocalBuffer<{}>& threadBuffer)", 
+                     HashEntry, tupleBufVar, HashEntry), [&]() {
+
             genBlock("for (const auto& buf : threadBuffer.buffers())", [&]() {
                 fmt::print("const hpqp::Buffer<{}>* buffer = buf.get();\n", HashEntry);
-                fmt::print("{}* entries = reinterpret_cast<{}*>(const_cast<hpqp::Buffer<{}>*>(buffer) + 1);\n",
+                fmt::print("{}* entries = reinterpret_cast<{}*>(const_cast<hpqp::Buffer<{}>*>(buffer) + 1);\n", 
                         HashEntry, HashEntry, HashEntry);
+
                 genBlock("for (size_t i = 0; i < buffer->count; ++i)", [&]() {
-                    fmt::print("{}.push_back(&entries[i]);\n",entrypointersVec );
-                });
-            });
-        });
-
-        fmt::print("std::vector<std::atomic<{}*>> {}(1 << 20);\n", HashEntry, ht.varname);
-
-
-        genBlock(fmt::format("parallel_for(BlockedRange{{0, {}.size()}}, [&](BlockedRange r)", entrypointersVec), [&]() {
-            genBlock("for (size_t i = r.begin; i < r.end; ++i)", [&]() {
-                fmt::print("{}* current = {}[i];\n", HashEntry, entrypointersVec);
-
-                fmt::print("// Hash key from the tuple\n");
+                    fmt::print("{}* current = &entries[i];\n", HashEntry);
+                     fmt::print("// Hash key from the tuple\n");
 
                 for (unsigned i = 0; i < leftKeyIUs.size(); i++) {
                     IU* iu = leftKeyIUs[i];
@@ -123,9 +116,17 @@ struct LeftAntiJoin : public HashJoin {
                 fmt::print("    oldPointer, current,\n");
                 fmt::print("    std::memory_order_release,\n");
                 fmt::print("    std::memory_order_relaxed));\n");
+                });
             });
+
+
         });
-        fmt::print(");\n");
+        fmt::print(");\n");  // <-- Properly closes parallel_for_threadbuffers(...)
+    
+       
+
+
+       
     
         right->produce(rightRequiredIUs, [&]() {
             fmt::print("auto probe_anti_key = std::make_tuple({});\n", formatVarnames(rightKeyIUs));
@@ -167,46 +168,37 @@ struct LeftAntiJoin : public HashJoin {
         }, init);
 
 
-        auto entryVec = genVar("entryVec");
-
-
-        fmt::print("std::vector<{}*> {};\n",HashEntry,entryVec);
-
-
-        genBlock(fmt::format("for (auto& bucket : {})", ht.varname), [&]() {
-            fmt::print("{}* entry = bucket.load();\n", HashEntry);
-
-            genBlock("while (entry)", [&]() {
-                fmt::print("{}.push_back(entry);\n", entryVec);
-                fmt::print("entry = entry->next.load();\n");
-            });
-        });
 
 
 
        
 
         // Emit parallel for
-        genBlock(fmt::format("parallel_for(BlockedRange{{0, {}.size()}}, [&](BlockedRange r)", entryVec), [&]() {
+        genBlock(fmt::format("parallel_for(BlockedRange{{0, {}.size()}}, [&](BlockedRange r)", ht.varname), [&]() {
 
         init(); // morsel init inside thread
         auto iVar = genVar("i");
         genBlock(fmt::format("for (size_t {} = r.begin; {} < r.end; ++{})", iVar, iVar, iVar), [&]() {
-        fmt::print("{}* entry = {}[{}];\n",HashEntry,entryVec, iVar);
-        genBlock("if (!entry->marked.load(std::memory_order_acquire))", [&]() {
-            unsigned payloadOffset = leftKeyIUs.size();
-            unsigned count = 0;
-            for (IU* iu : leftPayloadIUs)
-                provideIU(iu, fmt::format("std::get<{}>(entry->data)", payloadOffset + count++));
+        fmt::print("{}* entry = {}[{}].load();\n",HashEntry,ht.varname, iVar);
+        genBlock("while (entry)", [&]() {
 
-            for (unsigned i = 0; i < leftKeyIUs.size(); ++i) {
-                IU* iu = leftKeyIUs[i];
-                if (required.contains(iu))
-                    provideIU(iu, fmt::format("std::get<{}>(entry->data)", i));
-            }
+                genBlock("if (!entry->marked.load(std::memory_order_acquire))", [&]() {
+                    unsigned payloadOffset = leftKeyIUs.size();
+                    unsigned count = 0;
+                    for (IU* iu : leftPayloadIUs)
+                        provideIU(iu, fmt::format("std::get<{}>(entry->data)", payloadOffset + count++));
 
-            consume();
-        });
+                    for (unsigned i = 0; i < leftKeyIUs.size(); ++i) {
+                        IU* iu = leftKeyIUs[i];
+                        if (required.contains(iu))
+                            provideIU(iu, fmt::format("std::get<{}>(entry->data)", i));
+                    }
+
+                    consume();
+                });
+                
+                fmt::print("entry = entry->next.load();\n");
+            });
         });
         });
         fmt::print(");\n");

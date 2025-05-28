@@ -257,7 +257,7 @@ struct GroupBy : public Operator {
 
     fmt::print("size_t hash = std::hash<std::tuple<{}>>{{}}(k);\n", formatTypes(groupKeyIUs.v));
     fmt::print("    size_t partitionId = hash >> (64-8); // 256 partitions 8 bits\n");
-    fmt::print("    auto& buf = parallelpartitionbuffer36.local(partitionId);\n");
+    fmt::print("    auto& buf = {}.local(partitionId);\n", parallelpartitionbuffer);
     fmt::print("    char* raw = buf.storeTuple();\n");
 
     fmt::print("    new (raw) std::tuple<{}>(\n", tupleTypes);

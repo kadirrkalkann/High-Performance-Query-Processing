@@ -81,29 +81,21 @@ struct LeftSemiJoin : public HashJoin {
          // Finalize tuple buffer
         fmt::print("{}.finalize();\n", tupleBufVar);
 
+         fmt::print("// spread threadlocalbuffers to available threads \n");
 
-        auto entrypointersVec = genVar("entrypointersVec");
-        fmt::print("std::vector<{}*> {};\n", HashEntry,entrypointersVec);
+        
+        fmt::print("std::vector<std::atomic<{}*>> {}(1 << 20);\n", HashEntry, ht.varname);
+        genBlock(fmt::format("parallel_for_threadbuffers<{}>({}, [&](const ThreadLocalBuffer<{}>& threadBuffer)", 
+                     HashEntry, tupleBufVar, HashEntry), [&]() {
 
-        genBlock(fmt::format("for (const auto& threadBuffer : {})", tupleBufVar), [&]() {
             genBlock("for (const auto& buf : threadBuffer.buffers())", [&]() {
                 fmt::print("const hpqp::Buffer<{}>* buffer = buf.get();\n", HashEntry);
-                fmt::print("{}* entries = reinterpret_cast<{}*>(const_cast<hpqp::Buffer<{}>*>(buffer) + 1);\n",
+                fmt::print("{}* entries = reinterpret_cast<{}*>(const_cast<hpqp::Buffer<{}>*>(buffer) + 1);\n", 
                         HashEntry, HashEntry, HashEntry);
+
                 genBlock("for (size_t i = 0; i < buffer->count; ++i)", [&]() {
-                    fmt::print("{}.push_back(&entries[i]);\n",entrypointersVec );
-                });
-            });
-        });
-
-        fmt::print("std::vector<std::atomic<{}*>> {}(1 << 20);\n", HashEntry, ht.varname);
-
-
-        genBlock(fmt::format("parallel_for(BlockedRange{{0, {}.size()}}, [&](BlockedRange r)", entrypointersVec), [&]() {
-            genBlock("for (size_t i = r.begin; i < r.end; ++i)", [&]() {
-                fmt::print("{}* current = {}[i];\n", HashEntry, entrypointersVec);
-
-                fmt::print("// Hash key from the tuple\n");
+                    fmt::print("{}* current = &entries[i];\n", HashEntry);
+                    fmt::print("// Hash key from the tuple\n");
 
                 for (unsigned i = 0; i < leftKeyIUs.size(); i++) {
                     IU* iu = leftKeyIUs[i];
@@ -129,12 +121,30 @@ struct LeftSemiJoin : public HashJoin {
                 fmt::print("    oldPointer, current,\n");
                 fmt::print("    std::memory_order_release,\n");
                 fmt::print("    std::memory_order_relaxed));\n");
+                });
             });
+
+
         });
-        fmt::print(");\n");
+        fmt::print(");\n");  // <-- Properly closes parallel_for_threadbuffers(...)
+
+
+        
+
+
+       
     
         
     
+        
+        
+        
+        
+        
+        
+        
+        
+        
         right->produce(rightRequiredIUs, [&]() {
 
 
