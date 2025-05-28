@@ -22,8 +22,10 @@ void parallel_for( BlockedRange range, const std::function<void(BlockedRange)>& 
 
     size_t threads = std::thread::hardware_concurrency(); //number of hardware threads.
     if (threads == 0) threads = 4; // fallback
-    
-    const size_t morsel_size = 100000;  // one morsel size
+    //size_t threads=2;
+    size_t total = range.end - range.begin;
+    size_t morsel_size = std::max<size_t>(1, total / (threads * 3)); //  //  around 3 morsels per thread (so threads can steal)
+
     std::atomic<size_t> next(range.begin);
 
     std::vector<std::thread> workers;
@@ -47,6 +49,8 @@ void parallel_for( BlockedRange range, const std::function<void(BlockedRange)>& 
     // Add this to make sure everything is visible globally:
     std::atomic_thread_fence(std::memory_order_seq_cst);
 }
+
+
 
 
 // for localbuffer t is : ThreadLocalBuffer<TupleFormat>, [thread-1-id] = ThreadLocalBuffer<tuple<int32_t, std::string_view>>,
@@ -168,6 +172,13 @@ struct ThreadLocalBuffer {
     const std::vector<std::unique_ptr<Buffer<TupleFormat>, BufferDeleter<TupleFormat>>>& buffers() const { //Accessor to retrieve the completed buffers for reading.
         return old_buffers;
     }
+    size_t getTupleCount() const {
+    size_t count = 0;
+    for (const auto& buffer : old_buffers)
+        count += buffer->count;
+    return count;   
+    }
+
 };
 
 
@@ -193,9 +204,61 @@ public:
 
     auto begin() { return locals.begin(); } //Allows access to all buffers for merging or output
     auto end() { return locals.end(); }
+
+    size_t getTupleCount() const {
+    size_t total = 0;
+    auto& nonConstLocals = const_cast<decltype(locals)&>(locals);
+    for (const auto& threadBuffer : nonConstLocals)
+        total += threadBuffer.getTupleCount();
+    return total;
+
+
+}
+
+
+    size_t getBufferCount() const {
+    auto& nonConstLocals = const_cast<decltype(locals)&>(locals);
+    size_t count = 0;
+    for (auto it = nonConstLocals.begin(); it != nonConstLocals.end(); ++it) {
+        ++count;
+    }
+    return count;
+}
+
 };
 
 
+template <typename TupleType>
+void parallel_for_threadbuffers(ParallelTupleBuffer<TupleType>& tupleBuffer,
+                                const std::function<void(const ThreadLocalBuffer<TupleType>&)>& cb) {
+    size_t totalBuffers = tupleBuffer.getBufferCount();
+    size_t threads = std::thread::hardware_concurrency();
+    if (threads == 0) threads = 4;
+
+    std::vector<const ThreadLocalBuffer<TupleType>*> bufferPtrs;
+    for (auto& tlb : tupleBuffer)
+        bufferPtrs.push_back(&tlb);
+
+    // Limit number of threads to available buffers
+    size_t numWorkers = std::min(threads, bufferPtrs.size());
+
+    std::vector<std::thread> workers;
+
+    for (size_t t = 0; t < numWorkers; ++t) {
+        size_t begin = (t * totalBuffers) / numWorkers;
+        size_t end = ((t + 1) * totalBuffers) / numWorkers;
+        workers.emplace_back([=, &bufferPtrs]() {
+            for (size_t i = begin; i < end; ++i) {
+                cb(*bufferPtrs[i]);
+            }
+        });
+    }
+
+    for (auto& w : workers)
+        w.join();
+
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+}
 
 
 
