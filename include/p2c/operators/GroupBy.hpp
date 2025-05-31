@@ -328,6 +328,52 @@ struct GroupBy : public Operator {
         fmt::print(");\n");  // <-- Properly closes parallel_for_threadbuffers(...)
         // Finalize materialization
         fmt::print("{}.finalize();\n", parallelpartitionbuffer);
+        
+        genBlock(fmt::format("for(auto& localHT : {})", varname), [&]() {
+                    
+                    
+                    
+                    
+                   
+
+                                  //fmt::print("std::cout << \"[Thread \" << std::this_thread::get_id() << \"] LOCAL HT FULL at entryCount = \"\n");
+                            //fmt::print("          << localHT.entryCount << \", evicting...\" << std::endl;\n");
+                        fmt::print("localHT.evict_to([&](const auto& k, const auto& v) {{\n");
+
+                        fmt::print("size_t hash = std::hash<std::tuple<{}>>{{}}(k);\n", formatTypes(groupKeyIUs.v));
+                        fmt::print("    size_t partitionId = hash >> (64-8); // 256 partitions 8 bits\n");
+                        fmt::print("    auto& buf = {}.local(partitionId);\n", parallelpartitionbuffer);
+                        fmt::print("    char* raw = buf.storeTuple();\n");
+
+                        fmt::print("    new (raw) std::tuple<{}>(\n", tupleTypes);
+
+                        std::vector<std::string> args;
+                        args.emplace_back("std::get<0>(k)");
+                        args.emplace_back("std::get<1>(k)");
+                        for (int i = 0; i < 8; ++i)
+                            args.emplace_back(fmt::format("std::get<{}>(v)", i));
+
+                        for (size_t i = 0; i < args.size(); ++i) {
+                            fmt::print("        {}{}", args[i], i + 1 < args.size() ? ",\n" : "\n");
+                        }
+
+                        fmt::print("    );\n"); // Closing placement-new
+                        fmt::print("}});\n");   // Closing evict_to lambda
+                        
+                   
+
+
+
+
+                  
+                    
+
+              
+                });
+
+                fmt::print("{}.finalize();\n", parallelpartitionbuffer);
+
+
 
 
 
@@ -371,9 +417,11 @@ struct GroupBy : public Operator {
                             for (size_t i = 0; i < groupKeyIUs.v.size(); ++i)
                                 keyElems.push_back(fmt::format("std::get<{}>(entry)", i));
                             fmt::print("auto key = std::make_tuple({});\n", fmt::join(keyElems, ", "));
+                            //fmt::print("std::cout << \"Key = (\" << std::get<0>(key) << \", \" << std::get<1>(key) << \")\\n\";\n");
+
 
                             fmt::print("size_t hash = std::hash<decltype(key)>{{}}(key);\n");
-                            fmt::print("size_t bucket = (hash >> 54);\n");
+                            fmt::print("size_t bucket = (hash >> (64-10));\n");
                             
                             fmt::print("auto* agg = {}.find_at(bucket, key);\n",globalHT);
 
@@ -430,6 +478,19 @@ struct GroupBy : public Operator {
         });
 fmt::print(");\n");
 
+/*
+fmt::print("std::cout << \"==== Valid Entries in globalHT43 ====\\n\";\n");
+
+genBlock("for (size_t i = 0; i < 1024; ++i)", [&]() {
+    genBlock("if (globalHT43.is_valid(i))", [&]() {
+        fmt::print("const auto& entry = globalHT43.entry_at(i);\n");
+        fmt::print("const auto& key = entry.key;\n");
+        fmt::print("const auto& val = entry.value;\n");
+        fmt::print("std::cout << \"Bucket \" << i\n");
+        fmt::print("          << \" | Key = (\" << std::get<0>(key) << \", \" << std::get<1>(key) << \")\"\n");
+        fmt::print("          << \" | Count = \" << std::get<7>(val) << \"\\n\";\n");
+    });
+});*/
 
       
 
@@ -456,6 +517,8 @@ genBlock(fmt::format("parallel_for(BlockedRange{{0,1024}}, [&](BlockedRange r)",
     auto iVar = genVar("i");
 
     genBlock(fmt::format("for (size_t {} = r.begin; {} < r.end; ++{})", iVar, iVar, iVar), [&]() {
+
+        fmt::print("if (!{}.is_valid({})) continue;\n", globalHT, iVar);
         
         
         fmt::print("auto& entry = {}.entry_at({});\n", globalHT, iVar);
