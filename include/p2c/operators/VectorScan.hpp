@@ -7,6 +7,96 @@
 
 namespace p2c {
 
+struct VisitOperand {
+  std::string operator()(IUExp exp){
+    return fmt::format("db.column_reference(\"{}\")", exp.iu->name);
+  }
+  template <typename T>
+  std::string operator()(ConstExp<T> exp){
+    Type type = type_tag<T>::tag;
+    auto constVar = genVar("const");
+    if (type == Type::Date){
+      auto dateVar = genVar("date");
+      fmt::print("std::string {}(\"{}\");\n", dateVar, exp.compile());
+      fmt::print("date {0} = stringToType<date>({1}.data(), {1}.size());\n", constVar, dateVar);
+    }else{
+      fmt::print("{} {} = {};\n", TYPE_NAMES[(int)type], constVar, exp.compile());
+    }
+    return fmt::format("pred::ConstVal{{ Type::{}, &{} }}", TYPE_ENUM_NAMES[(int)type], constVar);
+  }
+
+};
+
+struct TablePredicateExp;
+class TablePredicateOperand {
+    // a table predicate operand is either a constant expression
+    // or a reference to a column (represented by IUExp)
+    template<typename... Ts>
+    using TypeErasedExp = std::variant<IUExp, ConstExp<Ts>...>;
+    using Operand = p2c_type_template<TypeErasedExp>::type;
+    Operand value;
+    friend TablePredicateExp;
+
+    TablePredicateOperand(IUExp exp) : value(exp) {}
+    template<typename T> 
+    TablePredicateOperand(ConstExp<T> exp) : value(exp) {}
+public:
+    // constructor for column reference
+    static TablePredicateOperand column(IU* iu) { return TablePredicateOperand{IUExp(iu)}; }
+    // constructor for constant value
+    template<typename T>
+    static TablePredicateOperand constant(T x) { return TablePredicateOperand{ConstExp<T>(x)}; }
+
+    std::string compile(){
+      return std::visit(VisitOperand(), value);
+    };
+};
+
+struct TablePredicateExp : public Exp {
+ pred::Kind pred;                 // comparison operator
+ TablePredicateOperand lhs, rhs;  // left and right operands
+
+ TablePredicateExp(pred::Kind pred, TablePredicateOperand lhs, TablePredicateOperand rhs) : pred(pred), lhs(lhs), rhs(rhs) {}
+
+ std::string compile() override {
+    std::string cmp;
+    #define CASE(enum_value, comp)\
+        case pred::Kind::enum_value:\
+            cmp = comp; break;
+    switch (pred){
+        CASE(LessThan, "<")
+        CASE(LessThanEqual, "<=")
+        CASE(Equal, "==")
+        CASE(GreaterThan, ">")
+        CASE(GreaterThanEqual, ">=")
+        CASE(NotEqual, "!=")
+        default:
+            throw std::logic_error("Unknown comparison!");
+    }
+    #undef CASE
+    return fmt::format("{} {} {}", lhs.compile(), cmp, rhs.compile());
+ }
+
+ IUSet iusUsed() override {
+    auto extractIus = [](auto& operand) -> IUSet {
+      return operand.iusUsed();
+    };
+    return std::visit(extractIus, lhs.value) | std::visit(extractIus, rhs.value);
+ }
+};
+
+// convenience functions for creating table predicates with comparison operators
+using Cmp = TablePredicateExp;
+using Op = TablePredicateOperand;
+// clang-format off
+inline Cmp operator<(const Op& lhs, const Op& rhs)  { return Cmp{pred::Kind::LessThan,         lhs, rhs}; }
+inline Cmp operator<=(const Op& lhs, const Op& rhs) { return Cmp{pred::Kind::LessThanEqual,    lhs, rhs}; }
+inline Cmp operator==(const Op& lhs, const Op& rhs) { return Cmp{pred::Kind::Equal,            lhs, rhs}; }
+inline Cmp operator!=(const Op& lhs, const Op& rhs) { return Cmp{pred::Kind::NotEqual,         lhs, rhs}; }
+inline Cmp operator>(const Op& lhs, const Op& rhs)  { return Cmp{pred::Kind::GreaterThan,      lhs, rhs}; }
+inline Cmp operator>=(const Op& lhs, const Op& rhs) { return Cmp{pred::Kind::GreaterThanEqual, lhs, rhs}; }
+// clang-format on
+
 // table scan operator
 struct VectorScan : public Operator {
     // IU storage for all available attributes

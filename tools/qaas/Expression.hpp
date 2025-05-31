@@ -77,7 +77,7 @@ class Expression {
 
         nlohmann::json simpleAdapter{{"expression", "compare"}, {"direction", "="}};
         if (isSimple){
-            simpleAdapter["left"] = translateExpression(expr["input"]).formatted;
+            simpleAdapter["left"] =expr["input"];
             for (const auto& c : expr["cases"]){
                 simpleAdapter["right"] = c["value"];
                 cases.push_back(translateExpression(simpleAdapter).formatted);

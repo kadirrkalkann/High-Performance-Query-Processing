@@ -83,7 +83,7 @@ int main(int argc, char** argv) {
     fmt::print("#include \"result.hpp\"\n");
     fmt::print("int main(){{\n");
     fmt::print("UserBenchmarkParameters ubp;\n");
-    fmt::print("ubp.largestTable = \"{}\";\n", TableScan::largestTable);
+    fmt::print("ubp.largestTable = \"{}\";\n", "lineitem");
     
     std::unordered_set<IU> outputIus;
     std::string rootName = rootOperator->compile(outputIus);
