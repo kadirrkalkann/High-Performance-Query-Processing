@@ -265,8 +265,8 @@ public:
 
 // Fixed-size local hash table designed for L1 cache
 
-template <typename Key, typename Value, size_t Capacity = 2>
-struct LocalHashTable {
+template <typename Key, typename Value, size_t Capacity >
+struct CustomHashTable {
     struct Entry {
         Key key;
         Value value;
@@ -335,6 +335,44 @@ struct LocalHashTable {
         for (auto& e : entries)
             e.valid = false;
         entryCount = 0;
+    }
+};
+
+
+template <typename Key, typename Value, size_t Capacity>
+struct CustomHashTable1 {
+    struct Entry {
+        Key key;
+        Value value;
+        bool valid = false;
+    };
+
+    std::array<Entry, Capacity> entries;
+
+    void insert_at(size_t idx, const Key& key, const Value& value) {
+        auto& e = entries[idx];
+        e.key = key;
+        e.value = value;
+        e.valid = true;
+    }
+
+    Value* find_at(size_t idx, const Key& key) {
+        auto& e = entries[idx];
+        if (e.valid && e.key == key)
+            return &e.value;
+        return nullptr;
+    }
+
+    bool is_valid(size_t idx) const {
+        return entries[idx].valid;
+    }
+
+    void clear() {
+        for (auto& e : entries)
+            e.valid = false;
+    }
+    Entry& entry_at(size_t index) {
+    return entries[index];
     }
 };
 
