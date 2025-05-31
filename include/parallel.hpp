@@ -349,17 +349,29 @@ struct CustomHashTable1 {
 
     std::array<Entry, Capacity> entries;
 
-    void insert_at(size_t idx, const Key& key, const Value& value) {
-        auto& e = entries[idx];
-        e.key = key;
-        e.value = value;
-        e.valid = true;
+   // New: insert into a range with linear probing
+    bool insert_in_region(size_t start_idx, size_t region_size, const Key& key, const Value& value) {
+        for (size_t i = 0; i < region_size; ++i) {
+            size_t idx = start_idx + i;
+            auto& e = entries[idx];
+            if (!e.valid || e.key == key) {
+                e.key = key;
+                e.value = value;
+                e.valid = true;
+                return true;
+            }
+        }
+        return false; // No empty slot found
     }
 
-    Value* find_at(size_t idx, const Key& key) {
-        auto& e = entries[idx];
-        if (e.valid && e.key == key)
-            return &e.value;
+    // New: find in a range with linear probing
+    Value* find_in_region(size_t start_idx, size_t region_size, const Key& key) {
+        for (size_t i = 0; i < region_size; ++i) {
+            size_t idx = start_idx + i;
+            auto& e = entries[idx];
+            if (e.valid && e.key == key)
+                return &e.value;
+        }
         return nullptr;
     }
 

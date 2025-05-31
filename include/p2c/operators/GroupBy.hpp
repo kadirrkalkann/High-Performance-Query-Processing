@@ -388,9 +388,13 @@ struct GroupBy : public Operator {
 
         fmt::print("// partition_count* distinct_key\n");
         fmt::print("// (64-8-karekök(distinct_key))\n");
-
+        fmt::print("// table size= 256* distinct key\n");
+        
+        fmt::print("constexpr size_t num_partitions = 256;\n");
+        fmt::print("constexpr size_t region_size = 16;\n");
+        fmt::print("const size_t table_size = (num_partitions*region_size);\n");
         // Define hash table
-        fmt::print("CustomHashTable1<tuple<{}>, tuple<{}>,1024> {};\n",
+        fmt::print("CustomHashTable1<tuple<{}>, tuple<{}>,table_size> {};\n",
             formatTypes(groupKeyIUs.v),
             formatTypes(resultIUs()),
           globalHT);
@@ -399,6 +403,8 @@ struct GroupBy : public Operator {
 
 
           genBlock("parallel_for(BlockedRange{0, 256}, [&](BlockedRange r)", [&]() {
+            
+            
             auto pidVar = genVar("pid");
             genBlock(fmt::format("for (size_t {} = r.begin; {} < r.end; ++{})", pidVar, pidVar, pidVar), [&]() {
               genBlock(fmt::format("for (const auto& threadPartitionArray : {})",parallelpartitionbuffer), [&]() {
@@ -421,9 +427,10 @@ struct GroupBy : public Operator {
 
 
                             fmt::print("size_t hash = std::hash<decltype(key)>{{}}(key);\n");
-                            fmt::print("size_t bucket = (hash >> (64-10));\n");
+                            fmt::print("size_t partitionId = (hash >> (64-8));\n");
+                             fmt::print("size_t bucket_start = partitionId * region_size;\n");
                             
-                            fmt::print("auto* agg = {}.find_at(bucket, key);\n",globalHT);
+                            fmt::print("auto* agg = {}.find_in_region(bucket_start, region_size, key);\n",globalHT);
 
                             genBlock("if (!agg)", [&]() {
                                 std::vector<std::string> initValues;
@@ -444,7 +451,7 @@ struct GroupBy : public Operator {
                                         initValues.push_back(agg->genInitValue());
                                     }
                                 }
-                                fmt::print("{}.insert_at(bucket, key, std::make_tuple({}));\n", globalHT,fmt::join(initValues, ", "));
+                                fmt::print("{}.insert_in_region(bucket_start, region_size, key, std::make_tuple({}));\n", globalHT,fmt::join(initValues, ", "));
                             });
 
                             genBlock("else", [&]() {
@@ -511,7 +518,7 @@ genBlock("for (size_t i = 0; i < 1024; ++i)", [&]() {
   
 
 // 3. Parallel emit logic
-genBlock(fmt::format("parallel_for(BlockedRange{{0,1024}}, [&](BlockedRange r)", globalHT), [&]() {
+genBlock(fmt::format("parallel_for(BlockedRange{{0,table_size}}, [&](BlockedRange r)", globalHT), [&]() {
     init();  // thread-local init block
 
     auto iVar = genVar("i");
