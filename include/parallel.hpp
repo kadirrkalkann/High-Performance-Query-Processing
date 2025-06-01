@@ -210,6 +210,27 @@ struct ThreadLocalBuffer {
     return count;   
     }
 
+    const TupleFormat& operator[](size_t index) const {
+    for (const auto& block : old_buffers) {
+        if (index < block->count) {
+            // Compute raw base address just after the Buffer header
+            uintptr_t raw_addr = reinterpret_cast<uintptr_t>(block.get()) + sizeof(Buffer<TupleFormat>);
+            
+            // Align the address for TupleFormat (e.g., alignof(std::tuple<double, double>) == 8)
+            uintptr_t aligned_addr = (raw_addr + alignof(TupleFormat) - 1) & ~(alignof(TupleFormat) - 1);
+            
+            // Cast safely after alignment
+            auto* tuples = reinterpret_cast<const TupleFormat*>(aligned_addr);
+
+            return tuples[index];
+        }
+        index -= block->count;
+    }
+    throw std::out_of_range("ThreadLocalBuffer::operator[] index out of bounds");
+}
+
+
+   
    
 
 };
@@ -395,7 +416,7 @@ struct CustomHashTable1 {
 // Each thread holds N partitions (N ThreadLocalBuffers)
 // After finalize(), each partition id can be accessed across all threads
 
-template <typename TupleFormat, size_t NumPartitions = 1024>
+template <typename TupleFormat, size_t NumPartitions >
 class ParallelPartitionBuffer {
     using PartitionArray = std::vector<ThreadLocalBuffer<TupleFormat>>;
 
