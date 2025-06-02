@@ -375,212 +375,17 @@ struct GroupBy : public Operator {
 
 
         });
-        fmt::print(");\n");  // <-- Properly closes parallel_for_threadbuffers(...)
+        fmt::print(");\n");  // endparal_for
         });
        
         // Finalize materialization
         fmt::print("{}.finalize();\n", parallelpartitionbuffer);
-        /*
-
-        
-        genBlock(fmt::format("for(auto& localHT : {})", varname), [&]() {
-                    
-                    
-                    
-                    
-                   
-
-                                  //fmt::print("std::cout << \"[Thread \" << std::this_thread::get_id() << \"] LOCAL HT FULL at entryCount = \"\n");
-                            //fmt::print("          << localHT.entryCount << \", evicting...\" << std::endl;\n");
-                        fmt::print("localHT.evict_to([&](const auto& k, const auto& v) {{\n");
-
-                        fmt::print("size_t hash = std::hash<std::tuple<{}>>{{}}(k);\n", formatTypes(groupKeyIUs.v));
-                        fmt::print("    size_t partitionId = hash >> (64-8); // 256 partitions 8 bits\n");
-                        fmt::print("    auto& buf = {}.local(partitionId);\n", parallelpartitionbuffer);
-
-                         // Emit group keys
-                        for (unsigned i = 0; i < groupKeyIUs.v.size(); i++) {
-                            IU* iu = groupKeyIUs.v[i];
-                            provideIU(iu, fmt::format("get<{}>(k)", i));
-                        }
-
-                        // Emit aggregate values
-                        for (unsigned i = 0; i < aggs.size(); i++) {
-                            IU* iu = &aggs[i]->resultIU;
-                            provideIU(iu, fmt::format("get<{}>(v)", i));
-                        }
-
-                        fmt::print("auto* raw = buf.storeTuple();\n");
-                        fmt::print("new (raw) std::tuple<{}>({});\n",
-                            formatTypes(allresultIUs),
-                            formatVarnames(allresultIUs));
-
-
-                        
-                        fmt::print("}});\n");   // Closing evict_to lambda
-                        
-                   
-
-
-
-
-                  
-                    
-
-              
-                });
-
-                fmt::print("{}.finalize();\n", parallelpartitionbuffer);*/
-
-
-                auto globalHT = genVar("globalHT");
-        
-        
-        // Define hash table
-        fmt::print("unordered_map<tuple<{}>, tuple<{}>> {};\n",
-        formatTypes(groupKeyIUs.v),
-        formatTypes(resultIUs()),
-        globalHT);
-
-
         
         
         
-      
-
-
-         
-            
-            auto pidVar = genVar("pid");
-            genBlock(fmt::format("for (size_t {} = 0; {} < 256; ++{})", pidVar, pidVar, pidVar), [&]() {
-              genBlock(fmt::format("for (const auto& threadPartitionArray : {})",parallelpartitionbuffer), [&]() {
-               
-                   fmt::print("const auto& threadBuffer = threadPartitionArray[{}];\n",pidVar );
-                    genBlock("for (auto& block : threadBuffer.buffers())", [&]() {
-
-
-                        std::string tupleType;
-                if (groupKeyIUs.v.empty())
-                    tupleType = fmt::format("std::tuple<{}>", formatTypes(resultIUs()));
-                else if (resultIUs().empty())
-                    tupleType = fmt::format("std::tuple<{}>", formatTypes(groupKeyIUs.v));
-                else
-                    tupleType = fmt::format("std::tuple<{}, {}>", formatTypes(groupKeyIUs.v), formatTypes(resultIUs()));
-          
-                fmt::print("char* base = reinterpret_cast<char*>(block.get()) + sizeof(hpqp::Buffer<{}>);\n", tupleType);
-                fmt::print("auto* tuples = reinterpret_cast<{}*>(base);\n", tupleType);
-
-                
-                
-
-            // Loop over tuples
-            genBlock("for (size_t i = 0; i < block->count; ++i)", [&]() {
-
-              fmt::print("auto& input = tuples[i];\n");
-
-                // Build key from input tuple (first N elements)
-                std::vector<std::string> keyElems;
-                for (size_t i = 0; i < groupKeyIUs.v.size(); i++)
-                    keyElems.push_back(fmt::format("std::get<{}>(input)", i));
-                fmt::print("auto key = std::make_tuple({});\n", fmt::join(keyElems, ", "));
-
-                std::vector<std::string> resultElems;
-                for (size_t i = groupKeyIUs.v.size(); i < allresultIUs.size(); i++)
-                    resultElems.push_back(fmt::format("std::get<{}>(input)", i));
-                fmt::print("auto aggregated = std::make_tuple({});\n", fmt::join(resultElems, ", "));
-            
-             
-                fmt::print("auto it = {}.find(key);\n", globalHT);
-                
-
-
-
-
-
-                // if (it == ht.end()) // if key is not found then insert
-                 genBlock(fmt::format("if (it == {}.end())", globalHT), [&]() {
-                  std::vector<std::string> initValues;
-                    for (unsigned i = 0; i < aggs.size(); i++) {
-                        std::string val = fmt::format("std::get<{}>(input)", groupKeyIUs.size() + i);
-                        initValues.push_back(val);
-                    }
-
-                    fmt::print("{}.insert({{key, std::make_tuple({})}});\n",
-                    globalHT, fmt::join(initValues, ", "));
-              });
-              
-
-
-
-
-
-                // else block- key is found then update for updating aggregates
-                genBlock("else", [&]() {
-                    fmt::print("auto& agg = it->second;\n");
-                    for (unsigned i = 0; i < aggs.size(); i++) {
-                        auto& agg = aggs[i];
-                        std::string oldVal = fmt::format("std::get<{}>(agg)", i);
-                        std::string newVal = fmt::format("std::get<{}>(input)", groupKeyIUs.size() + i);
-                        std::string updateExpr = agg->genUpdate(oldVal, newVal);
-                        fmt::print("std::get<{}>(agg) = {};\n", i, updateExpr);
-                    }
-                });
-
-
-
-                            
-
-
-
-
-
-                        });
-                    });
-                });
-            });
-    
-
-
-                       // 1. Generate a unique variable name for the entries vector
-auto entriesVec = genVar("entriesVec");
-
-// 2. Materialize the hash table to a vector for parallel access
-fmt::print("std::vector<std::pair<decltype({0}.begin()->first), decltype({0}.begin()->second)>> {1}({0}.begin(), {0}.end());\n",
-           globalHT, entriesVec);
-
-// 3. Parallel emit logic
-genBlock(fmt::format("parallel_for( BlockedRange{{0, {}.size()}}, [&](BlockedRange r)",  entriesVec), [&]() {
-    init();  // thread-local init block
-
-    auto iVar = genVar("i");
-
-    genBlock(fmt::format("for (size_t {} = r.begin; {} < r.end; ++{})", iVar, iVar, iVar), [&]() {
-        fmt::print("auto& [key, agg] = {}[{}];\n", entriesVec, iVar);
-
-        // Emit group keys
-        for (unsigned i = 0; i < groupKeyIUs.v.size(); i++) {
-            IU* iu = groupKeyIUs.v[i];
-            provideIU(iu, fmt::format("get<{}>(key)", i));
-        }
-
-        // Emit aggregate values
-        for (unsigned i = 0; i < aggs.size(); i++) {
-            IU* iu = &aggs[i]->resultIU;
-            provideIU(iu, fmt::format("get<{}>(agg)", i));
-        }
-
-        consume();
-    });
-});
-fmt::print(");\n");  // End of parallel_for
-
-
-
-
-
-  
-        /*
-        auto globalHT = genVar("globalHT");
+        // 2. Create global hash table
+        // This is the hash table that will be used to store the final results
+       auto globalHT = genVar("globalHT");
         
 
         fmt::print("// partition_count* distinct_key\n");
@@ -588,7 +393,7 @@ fmt::print(");\n");  // End of parallel_for
         fmt::print("// table size= 256* distinct key\n");
         
         fmt::print("constexpr size_t num_partitions = 256;\n");
-        fmt::print("constexpr size_t region_size = 16;\n");
+        fmt::print("constexpr size_t region_size = 256;\n");
         fmt::print("const size_t table_size = (num_partitions*region_size);\n");
         // Define hash table
         fmt::print("CustomHashTable1<tuple<{}>, tuple<{}>,table_size> {};\n",
@@ -599,7 +404,7 @@ fmt::print(");\n");  // End of parallel_for
 
 
 
-          genBlock("parallel_for(BlockedRange{0, 256}, [&](BlockedRange r)", [&]() {
+          genBlock("parallel_for(BlockedRange{0, num_partitions}, [&](BlockedRange r)", [&]() {
             
             
             auto pidVar = genVar("pid");
@@ -610,8 +415,21 @@ fmt::print(");\n");  // End of parallel_for
                     auto bufVar = genVar("buf");
                     genBlock(fmt::format("for (const auto& {} : {}.buffers())", bufVar, tbufVar), [&]() {
                         fmt::print("const auto* buffer = {}.get();\n", bufVar);
-                        fmt::print("using TupleType = std::tuple<char, char, double, double, double, double, double, double, double, int32_t>;\n");
+
+                         std::string tupleType;
+                        if (groupKeyIUs.v.empty())
+                            tupleType = fmt::format("std::tuple<{}>", formatTypes(resultIUs()));
+                        else if (resultIUs().empty())
+                            tupleType = fmt::format("std::tuple<{}>", formatTypes(groupKeyIUs.v));
+                        else
+                            tupleType = fmt::format("std::tuple<{}, {}>", formatTypes(groupKeyIUs.v), formatTypes(resultIUs()));
+
+
+
+                        fmt::print("using TupleType ={} ;\n", tupleType);
                         fmt::print("const TupleType* entries = reinterpret_cast<const TupleType*>(buffer + 1);\n");
+                        
+                        
                         auto iVar = genVar("i");
                         genBlock(fmt::format("for (size_t {} = 0; {} < buffer->count; ++{})", iVar, iVar, iVar), [&]() {
                             fmt::print("const TupleType& entry = entries[{}];\n", iVar);
@@ -629,52 +447,42 @@ fmt::print(");\n");  // End of parallel_for
                             
                             fmt::print("auto* agg = {}.find_in_region(bucket_start, region_size, key);\n",globalHT);
 
+                            // if (it == ht.end()) // if key is not found then insert
                             genBlock("if (!agg)", [&]() {
-                                std::vector<std::string> initValues;
-                                for (unsigned i = 0; i < aggs.size(); ++i) {
-                                    auto& agg = aggs[i];
-                                    if (agg->inputIU) {
-                                        int fieldIndex = -1;
-                                        for (size_t j = 0; j < inputIUs().v.size(); ++j) {
-                                            if (inputIUs().v[j] == agg->inputIU) {
-                                                fieldIndex = static_cast<int>(groupKeyIUs.size() + j);
-                                                break;
-                                            }
-                                        }
-                                        if (fieldIndex == -1)
-                                            throw std::runtime_error("Could not find aggregate IU in entry.");
-                                        initValues.push_back(fmt::format("std::get<{}>(entry)", fieldIndex));
-                                    } else {
-                                        initValues.push_back(agg->genInitValue());
-                                    }
+                            std::vector<std::string> initValues;
+                                for (unsigned i = 0; i < aggs.size(); i++) {
+                                    std::string val = fmt::format("std::get<{}>(entry)", groupKeyIUs.size() + i);
+                                    initValues.push_back(val);
                                 }
-                                fmt::print("{}.insert_in_region(bucket_start, region_size, key, std::make_tuple({}));\n", globalHT,fmt::join(initValues, ", "));
-                            });
 
+                                
+                                fmt::print("{}.insert_in_region(bucket_start, region_size, key, std::make_tuple({}));\n", globalHT,fmt::join(initValues, ", "));
+                        });
+                        
+
+
+
+
+
+                            // else block- key is found then update for updating aggregates
                             genBlock("else", [&]() {
                                 fmt::print("auto& aggRef = *agg;\n");
-                                for (unsigned i = 0; i < aggs.size(); ++i) {
+                                for (unsigned i = 0; i < aggs.size(); i++) {
                                     auto& agg = aggs[i];
-                                    std::string updateExpr;
-                                    if (agg->inputIU) {
-                                        int fieldIndex = -1;
-                                        for (size_t j = 0; j < inputIUs().v.size(); ++j) {
-                                            if (inputIUs().v[j] == agg->inputIU) {
-                                                fieldIndex = static_cast<int>(groupKeyIUs.size() + j);
-                                                break;
-                                            }
-                                        }
-                                        if (fieldIndex == -1)
-                                            throw std::runtime_error("Aggregate IU not found in entry.");
-                                        std::string oldVal = fmt::format("std::get<{}>(aggRef)", i);
-                                        std::string newVal = fmt::format("std::get<{}>(entry)", fieldIndex);
-                                        updateExpr = agg->genUpdate(oldVal, newVal);
-                                    } else {
-                                        updateExpr = agg->genUpdate(fmt::format("std::get<{}>(aggRef)", i));
-                                    }
+
+                                    // Use unified logic: always call 2-argument genUpdate
+                                    std::string oldVal = fmt::format("std::get<{}>(aggRef)", i);
+                                    std::string newVal = fmt::format("std::get<{}>(entry)", groupKeyIUs.size() + i);
+                                    std::string updateExpr = agg->genUpdate(oldVal, newVal);
+
                                     fmt::print("std::get<{}>(aggRef) = {};\n", i, updateExpr);
                                 }
                             });
+
+
+
+
+
                         });
                     });
                 });
@@ -683,102 +491,44 @@ fmt::print(");\n");  // End of parallel_for
 fmt::print(");\n");
 
 
-fmt::print("std::cout << \"==== Valid Entries in globalHT43 ====\\n\";\n");
+    // 3. Parallel emit logic
+    genBlock(fmt::format("parallel_for(BlockedRange{{0,table_size}}, [&](BlockedRange r)", globalHT), [&]() {
+        init();  // thread-local init block
 
-genBlock("for (size_t i = 0; i < 1024; ++i)", [&]() {
-    genBlock("if (globalHT43.is_valid(i))", [&]() {
-        fmt::print("const auto& entry = globalHT43.entry_at(i);\n");
-        fmt::print("const auto& key = entry.key;\n");
-        fmt::print("const auto& val = entry.value;\n");
-        fmt::print("std::cout << \"Bucket \" << i\n");
-        fmt::print("          << \" | Key = (\" << std::get<0>(key) << \", \" << std::get<1>(key) << \")\"\n");
-        fmt::print("          << \" | Count = \" << std::get<7>(val) << \"\\n\";\n");
-    });
-});
+        auto iVar = genVar("i");
 
-      
+        genBlock(fmt::format("for (size_t {} = r.begin; {} < r.end; ++{})", iVar, iVar, iVar), [&]() {
 
-       
+            fmt::print("if (!{}.is_valid({})) continue;\n", globalHT, iVar);
+            
+            
+            fmt::print("auto& entry = {}.entry_at({});\n", globalHT, iVar);
 
+            fmt::print("const auto& key = entry.key;\n");
+            fmt::print("const auto& agg = entry.value;\n");
 
-
-
-
-
-    
-
-    
-    
-
-   
-
-  
-
-// 3. Parallel emit logic
-genBlock(fmt::format("parallel_for(BlockedRange{{0,table_size}}, [&](BlockedRange r)", globalHT), [&]() {
-    init();  // thread-local init block
-
-    auto iVar = genVar("i");
-
-    genBlock(fmt::format("for (size_t {} = r.begin; {} < r.end; ++{})", iVar, iVar, iVar), [&]() {
-
-        fmt::print("if (!{}.is_valid({})) continue;\n", globalHT, iVar);
         
-        
-        fmt::print("auto& entry = {}.entry_at({});\n", globalHT, iVar);
-
-        fmt::print("const auto& key = entry.key;\n");
-        fmt::print("const auto& agg = entry.value;\n");
-
-       
 
 
 
-        // Emit group keys
-        for (unsigned i = 0; i < groupKeyIUs.v.size(); i++) {
-            IU* iu = groupKeyIUs.v[i];
-            provideIU(iu, fmt::format("get<{}>(key)", i));
-        }
+            // Emit group keys
+            for (unsigned i = 0; i < groupKeyIUs.v.size(); i++) {
+                IU* iu = groupKeyIUs.v[i];
+                provideIU(iu, fmt::format("get<{}>(key)", i));
+            }
 
-        // Emit aggregate values
-        for (unsigned i = 0; i < aggs.size(); i++) {
-            IU* iu = &aggs[i]->resultIU;
-            provideIU(iu, fmt::format("get<{}>(agg)", i));
-        }
+            // Emit aggregate values
+            for (unsigned i = 0; i < aggs.size(); i++) {
+                IU* iu = &aggs[i]->resultIU;
+                provideIU(iu, fmt::format("get<{}>(agg)", i));
+            }
 
-        consume();
+            consume();
+        });
     });
-});
-fmt::print(");\n");  // End of parallel_for*/
+    fmt::print(");\n");  // End of parallel_for*/
 
-
-
-
-
-
-
-
-
-     
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-  }
+}
   
   
   
