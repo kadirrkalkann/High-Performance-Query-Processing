@@ -217,11 +217,19 @@ struct GroupBy : public Operator {
       // Finalize materialization
     fmt::print("{}.finalize();\n", tupleBufVar);
 
+    
+    auto threadLocalHLLs = genVar("threadLocalHLLs");
+    fmt::print(" enumerable_thread_specific<std::array<HyperLogLog, {}>> {}([&]() {{\n",
+           num_partitions, threadLocalHLLs);
+    fmt::print("    return std::array<HyperLogLog, {}>{{}};\n", num_partitions);
+    fmt::print("}});\n");
+
+
 
     auto varname = genVar("localHT");
-    fmt::print("enumerable_thread_specific<CustomHashTable<std::tuple<{}>, std::tuple<{}>,2>> {}([&]() {{\n",
+    fmt::print("enumerable_thread_specific<CustomHashTable<std::tuple<{}>, std::tuple<{}>,1024>> {}([&]() {{\n",
            formatTypes(groupKeyIUs.v), formatTypes(resultIUs()), varname);
-    fmt::print("    return CustomHashTable<std::tuple<{}>, std::tuple<{}>, 2 >{{}};\n", formatTypes(groupKeyIUs.v), formatTypes(resultIUs()));
+    fmt::print("    return CustomHashTable<std::tuple<{}>, std::tuple<{}>, 1024 >{{}};\n", formatTypes(groupKeyIUs.v), formatTypes(resultIUs()));
     fmt::print("}});\n");
 
     // Generate the TupleType using formatTypes(orderedIUs)
@@ -388,9 +396,7 @@ struct GroupBy : public Operator {
        
         // Finalize materialization
         fmt::print("{}.finalize();\n", parallelpartitionbuffer);
-        
-        
-        
+
         // 2. Create global hash table
         // This is the hash table that will be used to store the final results
        auto globalHT = genVar("globalHT");
@@ -468,7 +474,8 @@ struct GroupBy : public Operator {
 
                                 genBlock("if (!inserted)", [&]() {
                             
-                                fmt::print("std::cout <<\" kadir\" << std::endl;\n");
+                                
+                                
 
                                 
 
