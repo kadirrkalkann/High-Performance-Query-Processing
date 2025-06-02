@@ -11,6 +11,9 @@
 #include <cstddef>
 #include <cassert>
 #include <array>
+#include <cmath>
+#include <cstdint>
+#include <limits>
 
 namespace hpqp {
 
@@ -492,6 +495,44 @@ void parallel_for_threadbuffers(ParallelTupleBuffer<TupleType>& tupleBuffer,
 
 
 
+class HyperLogLog {
+    static constexpr uint8_t precision = 12; // 2^12 = 4096 registers
+    static constexpr size_t num_registers = 1 << precision;
+    std::array<uint8_t, num_registers> registers{};
+
+public:
+    void add(uint64_t hash) {
+        // Extract top precision bits for index
+        uint32_t index = hash >> (64 - precision);
+        // Remaining bits → count leading zeroes + 1
+        uint64_t remaining = hash << precision;
+        uint8_t rank = leading_zeroes(remaining) + 1;
+        registers[index] = std::max(registers[index], rank);
+    }
+
+    size_t estimate() const {
+        double alphaMM = 0.7213 / (1 + 1.079 / num_registers) * num_registers * num_registers;
+        double sum = 0.0;
+        for (uint8_t reg : registers) {
+            sum += 1.0 / (1ULL << reg);
+        }
+        double estimate = alphaMM / sum;
+
+        // Small range correction
+        size_t zeros = std::count(registers.begin(), registers.end(), 0);
+        if (estimate <= 2.5 * num_registers && zeros != 0) {
+            estimate = num_registers * std::log(static_cast<double>(num_registers) / zeros);
+        }
+
+        return static_cast<size_t>(estimate);
+    }
+
+private:
+    static uint8_t leading_zeroes(uint64_t x) {
+        if (x == 0) return 64;
+        return static_cast<uint8_t>(__builtin_clzll(x));
+    }
+};
 
 
 

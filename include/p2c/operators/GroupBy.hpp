@@ -177,11 +177,13 @@ struct GroupBy : public Operator {
     auto num_partitions = genVar("num_partitions");
     auto region_size = genVar("region_size");
     auto table_size = genVar("table_size");
+    auto hll = genVar("hll");
         
     
-    fmt::print("constexpr size_t {} = 256;\n",num_partitions);
+    fmt::print("constexpr size_t {} = 256;\n",num_partitions);  
     fmt::print("constexpr size_t {} = 256;\n",region_size);
     fmt::print("const size_t {} = ({}*{});\n",table_size,num_partitions,region_size);
+    fmt::print("HyperLogLog {};\n",hll);
 
     fmt::print("ParallelPartitionBuffer<std::tuple<{}>, {}> {};\n",
     tupleTypes,num_partitions,  parallelpartitionbuffer);
@@ -461,6 +463,21 @@ struct GroupBy : public Operator {
 
                                 
                                 fmt::print("{}.insert_in_region(bucket_start, {}, key, std::make_tuple({}));\n", globalHT,region_size,fmt::join(initValues, ", "));
+
+                                fmt::print("bool inserted= {}.insert_in_region(bucket_start, {}, key, std::make_tuple({}));\n", globalHT,region_size,fmt::join(initValues, ", "));
+
+                                genBlock("if (!inserted)", [&]() {
+                            
+                                fmt::print("std::cout <<\" kadir\" << std::endl;\n");
+
+                                
+
+
+
+                        });
+
+
+
                         });
                         
 

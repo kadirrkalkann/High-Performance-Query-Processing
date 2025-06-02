@@ -82,19 +82,18 @@ struct LeftSemiJoin : public HashJoin {
         fmt::print("{}.finalize();\n", tupleBufVar);
 
          fmt::print("// spread threadlocalbuffers to available threads \n");
+         fmt::print("std::vector<std::atomic<{}*>> {}(1 << 20);\n", HashEntry, ht.varname);
 
+
+      
         
-        fmt::print("std::vector<std::atomic<{}*>> {}(1 << 20);\n", HashEntry, ht.varname);
-        genBlock(fmt::format("parallel_for_threadbuffers<{}>({}, [&](const ThreadLocalBuffer<{}>& threadBuffer)", 
-                     HashEntry, tupleBufVar, HashEntry), [&]() {
+        
+       genBlock(fmt::format("for (auto& buf : {})", tupleBufVar), [&]() {
+        genBlock(fmt::format("parallel_for(BlockedRange{{0, buf.getTupleCount()}}, [&](BlockedRange r)"), [&]() {
 
-            genBlock("for (const auto& buf : threadBuffer.buffers())", [&]() {
-                fmt::print("const hpqp::Buffer<{}>* buffer = buf.get();\n", HashEntry);
-                fmt::print("{}* entries = reinterpret_cast<{}*>(const_cast<hpqp::Buffer<{}>*>(buffer) + 1);\n", 
-                        HashEntry, HashEntry, HashEntry);
-
-                genBlock("for (size_t i = 0; i < buffer->count; ++i)", [&]() {
-                    fmt::print("{}* current = &entries[i];\n", HashEntry);
+            genBlock("for (size_t i = r.begin; i < r.end; ++i)", [&]() {
+           
+                    fmt::print("{}* current = const_cast<{}*>(&buf[i]);\n", HashEntry,HashEntry);
                     fmt::print("// Hash key from the tuple\n");
 
                 for (unsigned i = 0; i < leftKeyIUs.size(); i++) {
@@ -122,13 +121,13 @@ struct LeftSemiJoin : public HashJoin {
                 fmt::print("    std::memory_order_release,\n");
                 fmt::print("    std::memory_order_relaxed));\n");
                 });
-            });
+            
 
 
         });
         fmt::print(");\n");  // <-- Properly closes parallel_for_threadbuffers(...)
 
-
+ });
         
 
 

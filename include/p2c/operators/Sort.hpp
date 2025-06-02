@@ -57,24 +57,29 @@ struct Sort : public Operator {
 
     // 4. Flatten all tuples into a vector
     auto flatVecVar = genVar("sortedVector");
-    fmt::print("vector<tuple<{}>> {};\n", formatTypes(allIUs), flatVecVar);
+    fmt::print("vector<std::tuple<{}>*> {};\n", formatTypes(allIUs), flatVecVar);
     fmt::print("for (auto& buf : {}) {{\n", tupleBufVar);
     fmt::print("  for (auto& block : buf.buffers()) {{\n");
     fmt::print("    char* base = reinterpret_cast<char*>(block.get()) + sizeof(hpqp::Buffer<std::tuple<{}>>);\n", formatTypes(allIUs));
     fmt::print("    auto* tuples = reinterpret_cast<std::tuple<{}>*>(base);\n", formatTypes(allIUs));
     fmt::print("    for (size_t i = 0; i < block->count; ++i)\n");
-    fmt::print("      {}.push_back(tuples[i]);\n", flatVecVar);
+    fmt::print("      {}.push_back(&tuples[i]);\n", flatVecVar);
     fmt::print("  }}\n");
     fmt::print("}}\n");
 
     // 5. Sort the vector
-    fmt::print("sort({}.begin(), {}.end(), {});\n", flatVecVar, flatVecVar, cmp.varname);
+    genBlock(fmt::format(
+        "std::sort({0}.begin(), {0}.end(), [&](const auto* lhs, const auto* rhs)", flatVecVar
+    ), [&]() {
+        fmt::print("    return {}(*lhs, *rhs);\n", cmp.varname);
+    });
+    fmt::print(");\n");
 
     // 6. Emit sorted tuples
-    genBlock(fmt::format("for (auto& t : {})", flatVecVar), [&]() {
+    genBlock(fmt::format("for (auto* t : {})", flatVecVar), [&]() {
         for (unsigned i = 0; i < allIUs.size(); ++i) {
             if (required.contains(allIUs[i]))
-                provideIU(allIUs[i], fmt::format("get<{}>(t)", i));
+                provideIU(allIUs[i], fmt::format("get<{}>(*t)", i));
         }
         consume();
     });
