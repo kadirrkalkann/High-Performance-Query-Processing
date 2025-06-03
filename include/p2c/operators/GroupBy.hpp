@@ -217,6 +217,10 @@ struct GroupBy : public Operator {
       // Finalize materialization
     fmt::print("{}.finalize();\n", tupleBufVar);
 
+    /*
+    auto unordered_set = genVar("unordered_set");   
+    fmt::print("std::array<std::unordered_set<std::tuple<{}> >,{} >{};\n",formatTypes(groupKeyIUs.v),num_partitions, unordered_set);*/
+
     
     auto threadLocalHLLs = genVar("threadLocalHLLs");
     fmt::print(" enumerable_thread_specific<std::array<HyperLogLog, {}>> {}([&]() {{\n",
@@ -241,6 +245,11 @@ struct GroupBy : public Operator {
     genBlock(fmt::format("parallel_for(BlockedRange{{0, buf.getTupleCount()}}, [&](BlockedRange r)"), [&]() {
             
             fmt::print("auto& localHT = {}.local();\n", varname);
+            fmt::print("auto& localHLLs = {}.local();\n", threadLocalHLLs);
+
+
+
+
             genBlock("for (size_t i = r.begin; i < r.end; ++i)", [&]() {
                 
                 fmt::print("const {}& input = buf[i];\n", TupleTypeGroupBy);
@@ -252,13 +261,19 @@ struct GroupBy : public Operator {
                     
                     genBlock("if (localHT.isFull())", [&]() {
 
-                                  //fmt::print("std::cout << \"[Thread \" << std::this_thread::get_id() << \"] LOCAL HT FULL at entryCount = \"\n");
-                            //fmt::print("          << localHT.entryCount << \", evicting...\" << std::endl;\n");
+                                 
                         fmt::print("localHT.evict_to([&](const auto& k, const auto& v) {{\n");
 
                         fmt::print("size_t hash = std::hash<std::tuple<{}>>{{}}(k);\n", formatTypes(groupKeyIUs.v));
-                        fmt::print("    size_t partitionId = hash >> (64-8); // 256 partitions 8 bits\n");
-                        fmt::print("    auto& buf = {}.local(partitionId);\n", parallelpartitionbuffer);
+
+                        
+
+                        fmt::print("size_t partitionId = hash & 0xFF;  // get top 8 bits for partitioning\n");
+                        fmt::print("localHLLs[partitionId].add(hash);\n");
+                        
+                        /*fmt::print("{}[partitionId].insert(k);\n", unordered_set);*/
+
+                        fmt::print("auto& buf = {}.local(partitionId);\n", parallelpartitionbuffer);
 
                         // Emit group keys
                         for (unsigned i = 0; i < groupKeyIUs.v.size(); i++) {
@@ -363,7 +378,11 @@ struct GroupBy : public Operator {
             fmt::print("localHT.evict_to([&](const auto& k, const auto& v) {{\n");
 
             fmt::print("size_t hash = std::hash<std::tuple<{}>>{{}}(k);\n", formatTypes(groupKeyIUs.v));
-            fmt::print("    size_t partitionId = hash >> (64-8); // 256 partitions 8 bits\n");
+
+            fmt::print("    size_t partitionId = hash& 0xFF; // get top 8 bits for partitioning\n");
+            fmt::print("localHLLs[partitionId].add(hash);\n");
+            /*fmt::print("{}[partitionId].insert(k);\n", unordered_set);*/
+            
             fmt::print("    auto& buf = {}.local(partitionId);\n", parallelpartitionbuffer);
 
             // Emit group keys
@@ -396,6 +415,38 @@ struct GroupBy : public Operator {
        
         // Finalize materialization
         fmt::print("{}.finalize();\n", parallelpartitionbuffer);
+
+         /*genBlock(fmt::format("for (size_t pid = 0; pid < 256; ++pid)"), [&]() {
+
+
+                       fmt::print("std::cout << \"Partition = \" << pid <<  \"count = \" <<  {}[pid].size() << std::endl;\n",unordered_set);
+
+
+
+                       
+                    });
+
+
+        
+
+             genBlock(fmt::format("for (const auto& localHLLs : {})", threadLocalHLLs), [&]() {
+
+                genBlock(fmt::format("for (size_t pid = 0; pid < 256; ++pid)"), [&]() {
+
+
+                       //fmt::print("std::cout << \"Partition = \" << localHLLs[pid].estimate() << std::endl;\n");
+
+
+
+                       
+                    });
+
+
+                       
+                    });*/
+
+
+
 
         // 2. Create global hash table
         // This is the hash table that will be used to store the final results
@@ -454,7 +505,7 @@ struct GroupBy : public Operator {
 
 
                             fmt::print("size_t hash = std::hash<decltype(key)>{{}}(key);\n");
-                            fmt::print("size_t partitionId = (hash >> (64-8));\n"); // 256 partitions 8 bits
+                            fmt::print("size_t partitionId = (hash & 0xFF);\n"); // get top 8 bits for partitioning
                              fmt::print("size_t bucket_start = partitionId * {};\n",region_size);
                             
                             fmt::print("auto* agg = {}.find_in_region(bucket_start, {}, key);\n",globalHT,region_size);
@@ -471,6 +522,13 @@ struct GroupBy : public Operator {
                                 fmt::print("{}.insert_in_region(bucket_start, {}, key, std::make_tuple({}));\n", globalHT,region_size,fmt::join(initValues, ", "));
 
                                 fmt::print("bool inserted= {}.insert_in_region(bucket_start, {}, key, std::make_tuple({}));\n", globalHT,region_size,fmt::join(initValues, ", "));
+                                 genBlock("if (!inserted)", [&]() {
+                            
+
+                                });
+
+
+                        
 
                                 
 
