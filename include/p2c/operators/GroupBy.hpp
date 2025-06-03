@@ -217,9 +217,9 @@ struct GroupBy : public Operator {
       // Finalize materialization
     fmt::print("{}.finalize();\n", tupleBufVar);
 
-    /*
+    
     auto unordered_set = genVar("unordered_set");   
-    fmt::print("std::array<std::unordered_set<std::tuple<{}> >,{} >{};\n",formatTypes(groupKeyIUs.v),num_partitions, unordered_set);*/
+    fmt::print("std::array<std::unordered_set<std::tuple<{}> >,{} >{};\n",formatTypes(groupKeyIUs.v),num_partitions, unordered_set);
 
     
     auto threadLocalHLLs = genVar("threadLocalHLLs");
@@ -268,10 +268,10 @@ struct GroupBy : public Operator {
 
                         
 
-                        fmt::print("size_t partitionId = hash & 0xFF;  // get top 8 bits for partitioning\n");
+                        fmt::print("size_t partitionId = hash & ({}-1); // q02 and q03 always put into partition0 ( with top bits ) so get low 8 bits for partitioning\n", num_partitions);
                         fmt::print("localHLLs[partitionId].add(hash);\n");
                         
-                        /*fmt::print("{}[partitionId].insert(k);\n", unordered_set);*/
+                        fmt::print("{}[partitionId].insert(k);\n", unordered_set);
 
                         fmt::print("auto& buf = {}.local(partitionId);\n", parallelpartitionbuffer);
 
@@ -379,9 +379,9 @@ struct GroupBy : public Operator {
 
             fmt::print("size_t hash = std::hash<std::tuple<{}>>{{}}(k);\n", formatTypes(groupKeyIUs.v));
 
-            fmt::print("    size_t partitionId = hash& 0xFF; // get top 8 bits for partitioning\n");
+            fmt::print("    size_t partitionId = hash& ({}-1); // q02 and q03 always put into partition0  bits for partitioning\n", num_partitions);
             fmt::print("localHLLs[partitionId].add(hash);\n");
-            /*fmt::print("{}[partitionId].insert(k);\n", unordered_set);*/
+            fmt::print("{}[partitionId].insert(k);\n", unordered_set);
             
             fmt::print("    auto& buf = {}.local(partitionId);\n", parallelpartitionbuffer);
 
@@ -416,7 +416,7 @@ struct GroupBy : public Operator {
         // Finalize materialization
         fmt::print("{}.finalize();\n", parallelpartitionbuffer);
 
-         /*genBlock(fmt::format("for (size_t pid = 0; pid < 256; ++pid)"), [&]() {
+         genBlock(fmt::format("for (size_t pid = 0; pid < 256; ++pid)"), [&]() {
 
 
                        fmt::print("std::cout << \"Partition = \" << pid <<  \"count = \" <<  {}[pid].size() << std::endl;\n",unordered_set);
@@ -434,7 +434,7 @@ struct GroupBy : public Operator {
                 genBlock(fmt::format("for (size_t pid = 0; pid < 256; ++pid)"), [&]() {
 
 
-                       //fmt::print("std::cout << \"Partition = \" << localHLLs[pid].estimate() << std::endl;\n");
+                       //fmt::print("std::cout << \"Partition = \" << pid <<  \"count = \" << localHLLs[pid].estimate() << std::endl;\n");
 
 
 
@@ -443,7 +443,7 @@ struct GroupBy : public Operator {
 
 
                        
-                    });*/
+                    });
 
 
 
@@ -459,7 +459,7 @@ struct GroupBy : public Operator {
         
         
         // Define hash table
-        fmt::print("CustomHashTable1<tuple<{}>, tuple<{}>,{}> {};\n",
+        fmt::print("CustomGlobalHashTable<tuple<{}>, tuple<{}>,{}> {};\n",
             formatTypes(groupKeyIUs.v),
             formatTypes(resultIUs()), table_size,
           globalHT);
@@ -505,10 +505,10 @@ struct GroupBy : public Operator {
 
 
                             fmt::print("size_t hash = std::hash<decltype(key)>{{}}(key);\n");
-                            fmt::print("size_t partitionId = (hash & 0xFF);\n"); // get top 8 bits for partitioning
+                            fmt::print("size_t partitionId = (hash & 0xFF);\n"); // q02 and q03 always put into partition0 ( with top bits ) so get low 8 bits for partitioning
                              fmt::print("size_t bucket_start = partitionId * {};\n",region_size);
                             
-                            fmt::print("auto* agg = {}.find_in_region(bucket_start, {}, key);\n",globalHT,region_size);
+                            fmt::print("auto* agg = {}.find(key);\n",globalHT);
 
                             // if (it == ht.end()) // if key is not found then insert
                             genBlock("if (!agg)", [&]() {
@@ -519,9 +519,9 @@ struct GroupBy : public Operator {
                                 }
 
                                 
-                                fmt::print("{}.insert_in_region(bucket_start, {}, key, std::make_tuple({}));\n", globalHT,region_size,fmt::join(initValues, ", "));
+                                fmt::print("{}.insert( key, std::make_tuple({}));\n", globalHT,fmt::join(initValues, ", "));
 
-                                fmt::print("bool inserted= {}.insert_in_region(bucket_start, {}, key, std::make_tuple({}));\n", globalHT,region_size,fmt::join(initValues, ", "));
+                                fmt::print("bool inserted= {}.insert(key, std::make_tuple({}));\n", globalHT,fmt::join(initValues, ", "));
                                  genBlock("if (!inserted)", [&]() {
                             
 

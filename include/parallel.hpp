@@ -27,7 +27,7 @@ void parallel_for( BlockedRange range, const std::function<void(BlockedRange)>& 
 
     //size_t threads = std::thread::hardware_concurrency(); //number of hardware threads.
     //if (threads == 0) threads = 4; // fallback
-    size_t threads=2;
+    size_t threads=1;
     size_t total = range.end - range.begin;
     size_t morsel_size = std::max<size_t>(1, total / (threads * 3)); //  //  around 3 morsels per thread (so threads can steal)
 
@@ -220,7 +220,7 @@ struct ThreadLocalBuffer {
             // Compute raw base address just after the Buffer header
             uintptr_t raw_addr = reinterpret_cast<uintptr_t>(block.get()) + sizeof(Buffer<TupleFormat>);
             
-            // Align the address for TupleFormat (e.g., alignof(std::tuple<double, double>) == 8)
+            // Align the address for TupleFormat (e.g., alignof(std::tuple<double, double>) == )
             uintptr_t aligned_addr = (raw_addr + alignof(TupleFormat) - 1) & ~(alignof(TupleFormat) - 1);
             
             // Cast safely after alignment
@@ -360,6 +360,70 @@ struct CustomHashTable {
         for (auto& e : entries)
             e.valid = false;
         entryCount = 0;
+    }
+};
+
+template <typename Key, typename Value, size_t Capacity>
+struct CustomGlobalHashTable {
+    
+
+    struct Entry {
+        Key key;
+        Value value;
+        bool valid = false;
+    };
+
+    std::array<Entry, Capacity> entries;
+
+    static constexpr size_t bucket_mask = Capacity - 1; // For fast bitmasking
+    static constexpr size_t max_probe = 16;             // Max probing steps
+
+    // Insert using low 16 bits of the hash (i.e., hash & 0xFFFF)
+    bool insert(const Key& key, const Value& value) {
+        size_t hash = std::hash<Key>{}(key);
+        size_t bucket = hash & bucket_mask;
+
+        for (size_t i = 0; i < max_probe; ++i) {
+            size_t idx = (bucket + i) & bucket_mask;
+            auto& e = entries[idx];
+            if (!e.valid || e.key == key) {
+                e.key = key;
+                e.value = value;
+                e.valid = true;
+                return true;
+            }
+        }
+        return false; // region full or probing limit hit
+    }
+
+    // Find using same probing logic
+    Value* find(const Key& key) {
+        size_t hash = std::hash<Key>{}(key);
+        size_t bucket = hash & bucket_mask;
+
+        for (size_t i = 0; i < max_probe; ++i) {
+            size_t idx = (bucket + i) & bucket_mask;
+            auto& e = entries[idx];
+            if (e.valid && e.key == key) {
+                return &e.value;
+            }
+        }
+        return nullptr;
+    }
+
+    // Clear all entries
+    void clear() {
+        for (auto& e : entries)
+            e.valid = false;
+    }
+
+    // Access helpers
+    bool is_valid(size_t idx) const {
+        return entries[idx].valid;
+    }
+
+    Entry& entry_at(size_t index) {
+        return entries[index];
     }
 };
 
@@ -503,11 +567,16 @@ class HyperLogLog {
 
 public:
     void add(uint64_t hash) {
-        // Extract top precision bits for index
+        // Extract top `precision` bits for index
         uint32_t index = hash >> (64 - precision);
-        // Remaining bits → count leading zeroes + 1
+
+        // Use remaining bits for rank estimation
         uint64_t remaining = hash << precision;
-        uint8_t rank = leading_zeroes(remaining) + 1;
+
+        // Make sure we don't call clzll on 0
+        uint8_t rank = remaining ? leading_zeroes(remaining) + 1 : 1;
+
+        // Update register with maximum observed rank
         registers[index] = std::max(registers[index], rank);
     }
 
@@ -519,7 +588,7 @@ public:
         }
         double estimate = alphaMM / sum;
 
-        // Small range correction
+        // Apply small-range correction if needed
         size_t zeros = std::count(registers.begin(), registers.end(), 0);
         if (estimate <= 2.5 * num_registers && zeros != 0) {
             estimate = num_registers * std::log(static_cast<double>(num_registers) / zeros);
@@ -530,8 +599,7 @@ public:
 
 private:
     static uint8_t leading_zeroes(uint64_t x) {
-        if (x == 0) return 64;
-        return static_cast<uint8_t>(__builtin_clzll(x));
+        return static_cast<uint8_t>(__builtin_clzll(x)); // x is never 0 here
     }
 };
 
