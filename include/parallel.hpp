@@ -363,6 +363,72 @@ struct CustomHashTable {
     }
 };
 
+template <typename Key, typename Value>
+struct CustomHLLHashTable {
+    struct Entry {
+        Key key;
+        Value value;
+        bool valid = false;
+    };
+
+    std::unique_ptr<Entry[]> entries;
+    size_t capacity;
+    size_t bucket_mask;
+    static constexpr size_t max_probe = 16;
+
+    explicit CustomHLLHashTable(size_t capacity_)
+        : entries(std::make_unique<Entry[]>(capacity_)),
+          capacity(capacity_),
+          bucket_mask(capacity_ - 1)
+    {
+        assert((capacity_ & (capacity_ - 1)) == 0 && "Capacity must be power of 2!");
+    }
+
+    bool insert(const Key& key, const Value& value) {
+        size_t hash = std::hash<Key>{}(key);
+        size_t bucket = hash & bucket_mask;
+
+        for (size_t i = 0; i < max_probe; ++i) {
+            size_t idx = (bucket + i) & bucket_mask;
+            auto& e = entries[idx];
+            if (!e.valid || e.key == key) {
+                e.key = key;
+                e.value = value;
+                e.valid = true;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    Value* find(const Key& key) {
+        size_t hash = std::hash<Key>{}(key);
+        size_t bucket = hash & bucket_mask;
+
+        for (size_t i = 0; i < max_probe; ++i) {
+            size_t idx = (bucket + i) & bucket_mask;
+            auto& e = entries[idx];
+            if (e.valid && e.key == key) {
+                return &e.value;
+            }
+        }
+        return nullptr;
+    }
+
+    void clear() {
+        for (size_t i = 0; i < capacity; ++i)
+            entries[i].valid = false;
+    }
+
+    bool is_valid(size_t idx) const {
+        return entries[idx].valid;
+    }
+
+    Entry& entry_at(size_t idx) {
+        return entries[idx];
+    }
+};
+
 template <typename Key, typename Value, size_t Capacity>
 struct CustomGlobalHashTable {
     

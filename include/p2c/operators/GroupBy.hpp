@@ -181,7 +181,7 @@ struct GroupBy : public Operator {
         
     
     fmt::print("constexpr size_t {} = 256;\n",num_partitions);  
-    fmt::print("constexpr size_t {} = 256;\n",region_size);
+    fmt::print("constexpr size_t {} = 1024;\n",region_size);
     fmt::print("const size_t {} = ({}*{});\n",table_size,num_partitions,region_size);
     fmt::print("HyperLogLog {};\n",hll);
 
@@ -450,19 +450,24 @@ struct GroupBy : public Operator {
 
         // 2. Create global hash table
         // This is the hash table that will be used to store the final results
-       auto globalHT = genVar("globalHT");
-        
+       
 
-        
-        
-        
-        
-        
-        // Define hash table
-        fmt::print("CustomGlobalHashTable<tuple<{}>, tuple<{}>,{}> {};\n",
-            formatTypes(groupKeyIUs.v),
-            formatTypes(resultIUs()), table_size,
-          globalHT);
+
+
+            auto estimated_cardinality = genVar("estimated_cardinality");
+            fmt::print(" size_t {} = 23437;\n",estimated_cardinality);
+
+            auto capacity = genVar("capacity");
+            fmt::print("size_t {} = std::bit_ceil({}*{});\n",capacity,estimated_cardinality, num_partitions);
+
+             auto globalHT = genVar("globalHT");
+
+            fmt::print("CustomHLLHashTable<tuple<{}>, tuple<{}>>{}({});\n",
+                formatTypes(groupKeyIUs.v),
+                formatTypes(resultIUs()), globalHT,
+            capacity);
+
+
           
 
 
@@ -505,8 +510,7 @@ struct GroupBy : public Operator {
 
 
                             fmt::print("size_t hash = std::hash<decltype(key)>{{}}(key);\n");
-                            fmt::print("size_t partitionId = (hash & 0xFF);\n"); // q02 and q03 always put into partition0 ( with top bits ) so get low 8 bits for partitioning
-                             fmt::print("size_t bucket_start = partitionId * {};\n",region_size);
+                           
                             
                             fmt::print("auto* agg = {}.find(key);\n",globalHT);
 
@@ -568,7 +572,7 @@ fmt::print(");\n");
 
 
     // 3. Parallel emit logic
-    genBlock(fmt::format("parallel_for(BlockedRange{{0,{}}}, [&](BlockedRange r)", table_size), [&]() {
+    genBlock(fmt::format("parallel_for(BlockedRange{{0,{}}}, [&](BlockedRange r)", capacity), [&]() {
         init();  // thread-local init block
 
         auto iVar = genVar("i");
