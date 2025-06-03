@@ -454,7 +454,7 @@ struct GroupBy : public Operator {
 
 
                             fmt::print("size_t hash = std::hash<decltype(key)>{{}}(key);\n");
-                            fmt::print("size_t partitionId = (hash >> (64-8));\n");
+                            fmt::print("size_t partitionId = (hash >> (64-8));\n"); // 256 partitions 8 bits
                              fmt::print("size_t bucket_start = partitionId * {};\n",region_size);
                             
                             fmt::print("auto* agg = {}.find_in_region(bucket_start, {}, key);\n",globalHT,region_size);
@@ -472,17 +472,7 @@ struct GroupBy : public Operator {
 
                                 fmt::print("bool inserted= {}.insert_in_region(bucket_start, {}, key, std::make_tuple({}));\n", globalHT,region_size,fmt::join(initValues, ", "));
 
-                                genBlock("if (!inserted)", [&]() {
-                            
                                 
-                                
-
-                                
-
-
-
-                        });
-
 
 
                         });
