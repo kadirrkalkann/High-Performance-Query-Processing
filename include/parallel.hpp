@@ -27,7 +27,7 @@ void parallel_for( BlockedRange range, const std::function<void(BlockedRange)>& 
 
     //size_t threads = std::thread::hardware_concurrency(); //number of hardware threads.
     //if (threads == 0) threads = 4; // fallback
-    size_t threads=1;
+    size_t threads=2;
     size_t total = range.end - range.begin;
     size_t morsel_size = std::max<size_t>(1, total / (threads * 3)); //  //  around 3 morsels per thread (so threads can steal)
 
@@ -669,6 +669,14 @@ private:
     }
 };
 
+uint64_t hll_hash(uint64_t x) {
+    x ^= x >> 33;
+    x *= 0xff51afd7ed558ccd;
+    x ^= x >> 33;
+    x *= 0xc4ceb9fe1a85ec53;
+    x ^= x >> 33;
+    return x;
+}
 
 
 

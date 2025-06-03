@@ -175,14 +175,10 @@ struct GroupBy : public Operator {
       auto localpartitionbuffer = genVar("localpartitionbuffer");
 
     auto num_partitions = genVar("num_partitions");
-    auto region_size = genVar("region_size");
-    auto table_size = genVar("table_size");
     auto hll = genVar("hll");
         
     
-    fmt::print("constexpr size_t {} = 256;\n",num_partitions);  
-    fmt::print("constexpr size_t {} = 1024;\n",region_size);
-    fmt::print("const size_t {} = ({}*{});\n",table_size,num_partitions,region_size);
+    fmt::print("constexpr size_t {} = 1024;\n",num_partitions);  
     fmt::print("HyperLogLog {};\n",hll);
 
     fmt::print("ParallelPartitionBuffer<std::tuple<{}>, {}> {};\n",
@@ -218,8 +214,8 @@ struct GroupBy : public Operator {
     fmt::print("{}.finalize();\n", tupleBufVar);
 
     
-    auto unordered_set = genVar("unordered_set");   
-    fmt::print("std::array<std::unordered_set<std::tuple<{}> >,{} >{};\n",formatTypes(groupKeyIUs.v),num_partitions, unordered_set);
+    //auto unordered_set = genVar("unordered_set");   
+    //fmt::print("std::array<std::unordered_set<std::tuple<{}> >,{} >{};\n",formatTypes(groupKeyIUs.v),num_partitions, unordered_set);
 
     
     auto threadLocalHLLs = genVar("threadLocalHLLs");
@@ -264,16 +260,14 @@ struct GroupBy : public Operator {
                                  
                         fmt::print("localHT.evict_to([&](const auto& k, const auto& v) {{\n");
 
-                        fmt::print("size_t hash = std::hash<std::tuple<{}>>{{}}(k);\n", formatTypes(groupKeyIUs.v));
-
+                        
+                        
+                       
+                        
+                        
                         
 
-                        fmt::print("size_t partitionId = hash & ({}-1); // q02 and q03 always put into partition0 ( with top bits ) so get low 8 bits for partitioning\n", num_partitions);
-                        fmt::print("localHLLs[partitionId].add(hash);\n");
                         
-                        fmt::print("{}[partitionId].insert(k);\n", unordered_set);
-
-                        fmt::print("auto& buf = {}.local(partitionId);\n", parallelpartitionbuffer);
 
                         // Emit group keys
                         for (unsigned i = 0; i < groupKeyIUs.v.size(); i++) {
@@ -286,11 +280,20 @@ struct GroupBy : public Operator {
                             IU* iu = &aggs[i]->resultIU;
                             provideIU(iu, fmt::format("get<{}>(v)", i));
                         }
+                        fmt::print("size_t hash = std::hash<std::tuple<{}>>{{}}(k);\n", formatTypes(groupKeyIUs.v));
+                        fmt::print("size_t partitionId = hash & ({}-1); // q02 and q03 always put into partition0 ( with top bits ) so get low 8 bits for partitioning\n", num_partitions);
+                        fmt::print("uint64_t randomized1 = hll_hash(hash);\n");
+                        
+                        fmt::print("localHLLs[partitionId].add(randomized1);\n");
+                        //fmt::print("{}[partitionId].insert(k);\n", unordered_set);
+                        fmt::print("auto& buf = {}.local(partitionId);\n", parallelpartitionbuffer);
 
-                        fmt::print("auto* raw = buf.storeTuple();\n");
-                        fmt::print("new (raw) std::tuple<{}>({});\n",
-                            formatTypes(allresultIUs),
-                            formatVarnames(allresultIUs));
+                        auto Output1 = genVar("Output1");
+                        fmt::print("using {} = std::tuple<{}>;\n",Output1, formatTypes(allresultIUs)); // key + payload
+                        fmt::print("auto* raw = ({}*) buf.storeTuple();\n",Output1);
+                        fmt::print("*raw = {}{{{}}};\n",Output1, formatVarnames(allresultIUs));
+
+                    
 
                         
                        
@@ -310,6 +313,7 @@ struct GroupBy : public Operator {
                     for (size_t i = 0; i < groupKeyIUs.v.size(); ++i)
                         keyElems.push_back(fmt::format("std::get<{}>(input)", i));
                     fmt::print("auto key = std::make_tuple({});\n", fmt::join(keyElems, ", "));
+
 
                     //fmt::print("std::cout << \"[insert] key = \" << std::get<0>(key) << \", \" << std::get<1>(key) << std::endl;\n");
 
@@ -377,13 +381,13 @@ struct GroupBy : public Operator {
 
             fmt::print("localHT.evict_to([&](const auto& k, const auto& v) {{\n");
 
-            fmt::print("size_t hash = std::hash<std::tuple<{}>>{{}}(k);\n", formatTypes(groupKeyIUs.v));
-
-            fmt::print("    size_t partitionId = hash& ({}-1); // q02 and q03 always put into partition0  bits for partitioning\n", num_partitions);
-            fmt::print("localHLLs[partitionId].add(hash);\n");
-            fmt::print("{}[partitionId].insert(k);\n", unordered_set);
+           
             
-            fmt::print("    auto& buf = {}.local(partitionId);\n", parallelpartitionbuffer);
+           
+            
+            
+            
+           
 
             // Emit group keys
             for (unsigned i = 0; i < groupKeyIUs.v.size(); i++) {
@@ -397,10 +401,17 @@ struct GroupBy : public Operator {
                 provideIU(iu, fmt::format("get<{}>(v)", i));
             }
 
-            fmt::print("auto* raw = buf.storeTuple();\n");
-            fmt::print("new (raw) std::tuple<{}>({});\n",
-                formatTypes(allresultIUs),
-                formatVarnames(allresultIUs));
+              fmt::print("size_t hash = std::hash<std::tuple<{}>>{{}}(k);\n", formatTypes(groupKeyIUs.v));
+            fmt::print("size_t partitionId = hash & ({}-1); // q02 and q03 always put into partition0 ( with top bits ) so get low 8 bits for partitioning\n", num_partitions);
+             fmt::print("uint64_t randomized = hll_hash(hash);\n");       
+            fmt::print("localHLLs[partitionId].add(randomized);\n");
+            //fmt::print("{}[partitionId].insert(k);\n", unordered_set);
+             fmt::print("    auto& buf = {}.local(partitionId);\n", parallelpartitionbuffer);
+
+             auto Output2 = genVar("Output2");
+            fmt::print("using {} = std::tuple<{}>;\n",Output2, formatTypes(allresultIUs)); // key + payload
+            fmt::print("auto* raw = ({}*) buf.storeTuple();\n",Output2);
+            fmt::print("*raw = {}{{{}}};\n",Output2, formatVarnames(allresultIUs));
 
             
             
@@ -416,7 +427,7 @@ struct GroupBy : public Operator {
         // Finalize materialization
         fmt::print("{}.finalize();\n", parallelpartitionbuffer);
 
-         genBlock(fmt::format("for (size_t pid = 0; pid < 256; ++pid)"), [&]() {
+         /*genBlock(fmt::format("for (size_t pid = 0; pid < 256; ++pid)"), [&]() {
 
 
                        fmt::print("std::cout << \"Partition = \" << pid <<  \"count = \" <<  {}[pid].size() << std::endl;\n",unordered_set);
@@ -424,12 +435,12 @@ struct GroupBy : public Operator {
 
 
                        
-                    });
+                    });*/
 
 
         
 
-             genBlock(fmt::format("for (const auto& localHLLs : {})", threadLocalHLLs), [&]() {
+            /* genBlock(fmt::format("for (const auto& localHLLs : {})", threadLocalHLLs), [&]() {
 
                 genBlock(fmt::format("for (size_t pid = 0; pid < 256; ++pid)"), [&]() {
 
@@ -440,6 +451,29 @@ struct GroupBy : public Operator {
 
                        
                     });
+
+
+                       
+                    });*/
+
+                    auto estimated_cardinality = genVar("estimated_cardinality");
+                    fmt::print(" size_t {} = 0;\n",estimated_cardinality);
+
+                    genBlock(fmt::format("for (const auto& localHLLs : {})", threadLocalHLLs), [&]() {
+
+                            genBlock(fmt::format("for (size_t pid = 0; pid < {}; ++pid)", num_partitions), [&]() {
+
+
+                                    fmt::print(" size_t estimate = localHLLs[pid].estimate();\n");
+                                    genBlock(fmt::format("if (estimate > {})",estimated_cardinality ), [&]() {
+                                        fmt::print(" {} = estimate;\n",estimated_cardinality);
+
+
+
+
+                            });
+                        
+                        });
 
 
                        
@@ -454,9 +488,8 @@ struct GroupBy : public Operator {
 
 
 
-            auto estimated_cardinality = genVar("estimated_cardinality");
-            fmt::print(" size_t {} = 23437;\n",estimated_cardinality);
-
+            
+             //fmt::print("std::cout << \"estimated max cardinal = \" << {} <<  std::endl;\n", estimated_cardinality);
             auto capacity = genVar("capacity");
             fmt::print("size_t {} = std::bit_ceil({}*{});\n",capacity,estimated_cardinality, num_partitions);
 
@@ -509,7 +542,7 @@ struct GroupBy : public Operator {
                             //fmt::print("std::cout << \"Key = (\" << std::get<0>(key) << \", \" << std::get<1>(key) << \")\\n\";\n");
 
 
-                            fmt::print("size_t hash = std::hash<decltype(key)>{{}}(key);\n");
+                            
                            
                             
                             fmt::print("auto* agg = {}.find(key);\n",globalHT);
