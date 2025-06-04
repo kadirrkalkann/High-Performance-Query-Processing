@@ -82,19 +82,22 @@ struct LeftSemiJoin : public HashJoin {
         fmt::print("{}.finalize();\n", tupleBufVar);
 
          fmt::print("// spread threadlocalbuffers to available threads \n");
-
         
-        fmt::print("std::vector<std::atomic<{}*>> {}(1 << 20);\n", HashEntry, ht.varname);
-        genBlock(fmt::format("parallel_for_threadbuffers<{}>({}, [&](const ThreadLocalBuffer<{}>& threadBuffer)", 
-                     HashEntry, tupleBufVar, HashEntry), [&]() {
+        auto table_size = genVar("table_size");
+        fmt::print("size_t {} = std::bit_ceil({}.getTupleCount());\n",table_size, tupleBufVar);
+        
+        fmt::print("std::vector<std::atomic<{}*>> {}( {});\n", HashEntry, ht.varname,table_size);
 
-            genBlock("for (const auto& buf : threadBuffer.buffers())", [&]() {
-                fmt::print("const hpqp::Buffer<{}>* buffer = buf.get();\n", HashEntry);
-                fmt::print("{}* entries = reinterpret_cast<{}*>(const_cast<hpqp::Buffer<{}>*>(buffer) + 1);\n", 
-                        HashEntry, HashEntry, HashEntry);
 
-                genBlock("for (size_t i = 0; i < buffer->count; ++i)", [&]() {
-                    fmt::print("{}* current = &entries[i];\n", HashEntry);
+      
+        
+        
+       genBlock(fmt::format("for (auto& buf : {})", tupleBufVar), [&]() {
+        genBlock(fmt::format("parallel_for(BlockedRange{{0, buf.getTupleCount()}}, [&](BlockedRange r)"), [&]() {
+
+            genBlock("for (size_t i = r.begin; i < r.end; ++i)", [&]() {
+           
+                    fmt::print("{}* current = const_cast<{}*>(&buf[i]);\n", HashEntry,HashEntry);
                     fmt::print("// Hash key from the tuple\n");
 
                 for (unsigned i = 0; i < leftKeyIUs.size(); i++) {
@@ -108,8 +111,11 @@ struct LeftSemiJoin : public HashJoin {
 
 
 
-                fmt::print("size_t bucket = std::hash<std::tuple<{}>>()({}) % (1 << 20);\n",
-                       formatTypes(leftKeyIUs), "keyinner");
+              
+
+                        fmt::print("size_t hash = std::hash<std::tuple<{}>> {{}}({});\n",
+                        formatTypes(leftKeyIUs), "keyinner");
+                    fmt::print("size_t bucket = hash & ({} - 1);\n", table_size);
 
                 fmt::print("// Atomic CAS loop\n");
                 fmt::print("{}* oldPointer;\n", HashEntry);
@@ -122,13 +128,13 @@ struct LeftSemiJoin : public HashJoin {
                 fmt::print("    std::memory_order_release,\n");
                 fmt::print("    std::memory_order_relaxed));\n");
                 });
-            });
+            
 
 
         });
         fmt::print(");\n");  // <-- Properly closes parallel_for_threadbuffers(...)
 
-
+ });
         
 
 
@@ -151,8 +157,10 @@ struct LeftSemiJoin : public HashJoin {
             fmt::print("auto probe_semi_key = std::make_tuple({});\n", formatVarnames(rightKeyIUs));
             
             
-            fmt::print("size_t pos_semi_probe = std::hash<std::tuple<{}>>()({}) % (1 << 20);\n",
-                formatTypes(rightKeyIUs), "probe_semi_key");
+            
+
+                 fmt::print("size_t hash = std::hash<std::tuple<{}>> {{}}({});\n",formatTypes(rightKeyIUs), "probe_semi_key");
+                    fmt::print("size_t pos_semi_probe = hash & ({} - 1);\n", table_size);
                 
             
     
