@@ -165,9 +165,7 @@ struct GroupBy : public Operator {
       for (IU* iu : orderedIUs) requiredIUs.add(iu);
     
      
-    auto tupleTypes = groupKeyIUs.v.empty()
-        ? formatTypes(groupKeyIUs.v)
-        : fmt::format("{}, {}", formatTypes(groupKeyIUs.v), formatTypes(resultIUs()));
+    
 
 
       //parallelpartitionbuffer
@@ -182,7 +180,7 @@ struct GroupBy : public Operator {
     fmt::print("HyperLogLog {};\n",hll);
 
     fmt::print("ParallelPartitionBuffer<std::tuple<{}>, {}> {};\n",
-    tupleTypes,num_partitions,  parallelpartitionbuffer);
+    formatTypes(allresultIUs),num_partitions,  parallelpartitionbuffer);
   
       // Create tuple buffer → for materialization phase (flattened → only payload!)
       auto tupleBufVar = genVar("tupleBuffer");
@@ -511,11 +509,11 @@ struct GroupBy : public Operator {
             auto pidVar = genVar("pid");
             genBlock(fmt::format("for (size_t {} = r.begin; {} < r.end; ++{})", pidVar, pidVar, pidVar), [&]() {
               genBlock(fmt::format("for (const auto& threadPartitionArray : {})",parallelpartitionbuffer), [&]() {
-                auto tbufVar = genVar("threadBuffer");
-                   fmt::print("const auto& {} = threadPartitionArray[{}];\n", tbufVar,pidVar );
-                    auto bufVar = genVar("buf");
-                    genBlock(fmt::format("for (const auto& {} : {}.buffers())", bufVar, tbufVar), [&]() {
-                        fmt::print("const auto* buffer = {}.get();\n", bufVar);
+                   fmt::print("const auto& buf = threadPartitionArray[{}];\n",pidVar );
+                   auto iVar = genVar("i");
+                   genBlock(fmt::format("for (size_t {} = 0; {} < buf.getTupleCount(); ++{})", iVar, iVar, iVar), [&]() {
+                    
+
 
                          std::string tupleType;
                         if (groupKeyIUs.v.empty())
@@ -524,16 +522,14 @@ struct GroupBy : public Operator {
                             tupleType = fmt::format("std::tuple<{}>", formatTypes(groupKeyIUs.v));
                         else
                             tupleType = fmt::format("std::tuple<{}, {}>", formatTypes(groupKeyIUs.v), formatTypes(resultIUs()));
+                        fmt::print("const std::tuple<{}>& entry = buf[{}];\n", formatTypes(allresultIUs),iVar );
 
 
 
-                        fmt::print("using TupleType ={} ;\n", tupleType);
-                        fmt::print("const TupleType* entries = reinterpret_cast<const TupleType*>(buffer + 1);\n");
+                       
                         
                         
-                        auto iVar = genVar("i");
-                        genBlock(fmt::format("for (size_t {} = 0; {} < buffer->count; ++{})", iVar, iVar, iVar), [&]() {
-                            fmt::print("const TupleType& entry = entries[{}];\n", iVar);
+                        
 
                             std::vector<std::string> keyElems;
                             for (size_t i = 0; i < groupKeyIUs.v.size(); ++i)
@@ -598,7 +594,7 @@ struct GroupBy : public Operator {
 
                         });
                     });
-                });
+               
             });
         });
 fmt::print(");\n");

@@ -220,11 +220,8 @@ struct ThreadLocalBuffer {
             // Compute raw base address just after the Buffer header
             uintptr_t raw_addr = reinterpret_cast<uintptr_t>(block.get()) + sizeof(Buffer<TupleFormat>);
             
-            // Align the address for TupleFormat (e.g., alignof(std::tuple<double, double>) == )
-            uintptr_t aligned_addr = (raw_addr + alignof(TupleFormat) - 1) & ~(alignof(TupleFormat) - 1);
-            
             // Cast safely after alignment
-            auto* tuples = reinterpret_cast<const TupleFormat*>(aligned_addr);
+            auto* tuples = reinterpret_cast<const TupleFormat*>(raw_addr);
 
             return tuples[index];
         }
