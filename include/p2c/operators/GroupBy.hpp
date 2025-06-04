@@ -212,8 +212,8 @@ struct GroupBy : public Operator {
     fmt::print("{}.finalize();\n", tupleBufVar);
 
     
-    //auto unordered_set = genVar("unordered_set");   
-    //fmt::print("std::array<std::unordered_set<std::tuple<{}> >,{} >{};\n",formatTypes(groupKeyIUs.v),num_partitions, unordered_set);
+    auto unordered_set = genVar("unordered_set");   
+    fmt::print("std::array<std::unordered_set<std::tuple<{}> >,{} >{};\n",formatTypes(groupKeyIUs.v),num_partitions, unordered_set);
 
     
     auto threadLocalHLLs = genVar("threadLocalHLLs");
@@ -283,7 +283,7 @@ struct GroupBy : public Operator {
                         fmt::print("uint64_t randomized1 = hll_hash(hash);\n");
                         
                         fmt::print("localHLLs[partitionId].add(randomized1);\n");
-                        //fmt::print("{}[partitionId].insert(k);\n", unordered_set);
+                        fmt::print("{}[partitionId].insert(k);\n", unordered_set);
                         fmt::print("auto& buf = {}.local(partitionId);\n", parallelpartitionbuffer);
 
                         auto Output1 = genVar("Output1");
@@ -403,7 +403,7 @@ struct GroupBy : public Operator {
             fmt::print("size_t partitionId = hash & ({}-1); // q02 and q03 always put into partition0 ( with top bits ) so get low 8 bits for partitioning\n", num_partitions);
              fmt::print("uint64_t randomized = hll_hash(hash);\n");       
             fmt::print("localHLLs[partitionId].add(randomized);\n");
-            //fmt::print("{}[partitionId].insert(k);\n", unordered_set);
+            fmt::print("{}[partitionId].insert(k);\n", unordered_set);
              fmt::print("    auto& buf = {}.local(partitionId);\n", parallelpartitionbuffer);
 
              auto Output2 = genVar("Output2");
@@ -425,7 +425,7 @@ struct GroupBy : public Operator {
         // Finalize materialization
         fmt::print("{}.finalize();\n", parallelpartitionbuffer);
 
-         /*genBlock(fmt::format("for (size_t pid = 0; pid < 256; ++pid)"), [&]() {
+         genBlock(fmt::format("for (size_t pid = 0; pid < 256; ++pid)"), [&]() {
 
 
                        fmt::print("std::cout << \"Partition = \" << pid <<  \"count = \" <<  {}[pid].size() << std::endl;\n",unordered_set);
@@ -433,17 +433,17 @@ struct GroupBy : public Operator {
 
 
                        
-                    });*/
+                    });
 
 
         
 
-            /* genBlock(fmt::format("for (const auto& localHLLs : {})", threadLocalHLLs), [&]() {
+             genBlock(fmt::format("for (const auto& localHLLs : {})", threadLocalHLLs), [&]() {
 
                 genBlock(fmt::format("for (size_t pid = 0; pid < 256; ++pid)"), [&]() {
 
 
-                       //fmt::print("std::cout << \"Partition = \" << pid <<  \"count = \" << localHLLs[pid].estimate() << std::endl;\n");
+                       fmt::print("std::cout << \"Partition = \" << pid <<  \"count = \" << localHLLs[pid].estimate() << std::endl;\n");
 
 
 
@@ -452,7 +452,7 @@ struct GroupBy : public Operator {
 
 
                        
-                    });*/
+                    });
 
                     auto estimated_cardinality = genVar("estimated_cardinality");
                     fmt::print(" size_t {} = 0;\n",estimated_cardinality);
@@ -464,7 +464,7 @@ struct GroupBy : public Operator {
 
                                     fmt::print(" size_t estimate = localHLLs[pid].estimate();\n");
                                     genBlock(fmt::format("if (estimate > {})",estimated_cardinality ), [&]() {
-                                        fmt::print(" {} = estimate;\n",estimated_cardinality);
+                                        fmt::print(" {} = 4000;\n",estimated_cardinality);
 
 
 
@@ -476,18 +476,23 @@ struct GroupBy : public Operator {
 
                        
                     });
+                     fmt::print("std::cout << \"estimated max cardinal = \" << {} <<  std::endl;\n", estimated_cardinality);
 
 
 
-
-        // 2. Create global hash table
-        // This is the hash table that will be used to store the final results
+       
        
 
 
 
             
-             //fmt::print("std::cout << \"estimated max cardinal = \" << {} <<  std::endl;\n", estimated_cardinality);
+            
+
+
+
+
+              // 2. Create global hash table
+        // This is the hash table that will be used to store the final results
             auto capacity = genVar("capacity");
             fmt::print("size_t {} = std::bit_ceil({}*{});\n",capacity,estimated_cardinality, num_partitions);
 
