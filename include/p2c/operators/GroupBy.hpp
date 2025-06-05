@@ -278,7 +278,34 @@ struct GroupBy : public Operator {
                             IU* iu = &aggs[i]->resultIU;
                             provideIU(iu, fmt::format("get<{}>(v)", i));
                         }
-                        fmt::print("size_t hash = std::hash<std::tuple<{}>>{{}}(k);\n", formatTypes(groupKeyIUs.v));
+
+
+                         for (unsigned i = 0; i < groupKeyIUs.v.size(); i++) {
+                            IU* iu = groupKeyIUs.v[i];
+                            std::string type = tname(iu->type);  // e.g., "int64_t", "std::string_view", "char"
+
+                            if (type == "std::string_view") {
+                                fmt::print("std::string tmp{}(get<{}>(k));\n", i, i);
+                                fmt::print("auto h{} = murmur::murmurHash(tmp{}.data(), tmp{}.size());\n", i, i, i);
+                            } else {
+                                fmt::print("auto h{} = murmur::hash64bit(get<{}>(k));\n", i, i);
+                            }
+                        }
+                        // Emit the combined hash using p2c::combineHashes
+                        std::vector<std::string> hashNames;
+                        for (unsigned i = 0; i < groupKeyIUs.v.size(); i++) {
+                            hashNames.push_back(fmt::format("h{}", i));
+                        }
+                        if (hashNames.empty()) {
+                            fmt::print("size_t hash = 0x517cc1b727220a95ul;\n");  // fallback constant seed
+                        } else {
+                            fmt::print("size_t hash = p2c::combineHashes({});\n", fmt::join(hashNames, ", "));
+                        }
+
+                       
+                                                
+                        
+                        
                         fmt::print("size_t partitionId = hash & ({}-1); // q02 and q03 always put into partition0 ( with top bits ) so get low 8 bits for partitioning\n", num_partitions);
                         fmt::print("uint64_t randomized1 = hll_hash(hash);\n");
                         
@@ -301,6 +328,29 @@ struct GroupBy : public Operator {
                         
                     });
 
+                     // Emit group keys
+                    for (unsigned i = 0; i < groupKeyIUs.v.size(); i++) {
+                        IU* iu = groupKeyIUs.v[i];
+                        std::string type = tname(iu->type);  // e.g., "int64_t", "std::string_view", "char"
+
+                        if (type == "std::string_view") {
+                            fmt::print("std::string tmp{}(get<{}>(input));\n", i, i);
+                            fmt::print("auto h{} = murmur::murmurHash(tmp{}.data(), tmp{}.size());\n", i, i, i);
+                        } else {
+                            fmt::print("auto h{} = murmur::hash64bit(get<{}>(input));\n", i, i);
+                        }
+                    }
+                    // Emit the combined hash using p2c::combineHashes
+                    std::vector<std::string> hashNames;
+                    for (unsigned i = 0; i < groupKeyIUs.v.size(); i++) {
+                        hashNames.push_back(fmt::format("h{}", i));
+                    }
+                    if (hashNames.empty()) {
+                        fmt::print("size_t hashlocal = 0x517cc1b727220a95ul;\n");  // fallback constant seed
+                    } else {
+                        fmt::print("size_t hashlocal = p2c::combineHashes({});\n", fmt::join(hashNames, ", "));
+                    }
+
 
 
                     
@@ -316,7 +366,7 @@ struct GroupBy : public Operator {
                     //fmt::print("std::cout << \"[insert] key = \" << std::get<0>(key) << \", \" << std::get<1>(key) << std::endl;\n");
 
 
-                    fmt::print("auto* agg = localHT.find(key);\n");
+                    fmt::print("auto* agg = localHT.find(hashlocal, key);\n");
 
                     genBlock("if (!agg)", [&]() {
                         std::vector<std::string> initValues;
@@ -340,7 +390,7 @@ struct GroupBy : public Operator {
                             }
                         }
 
-                        fmt::print("localHT.insert(key, std::make_tuple({}));\n", fmt::join(initValues, ", "));
+                        fmt::print("localHT.insert(hashlocal,key, std::make_tuple({}));\n", fmt::join(initValues, ", "));
                     });
 
                 genBlock("else", [&]() {
@@ -399,7 +449,30 @@ struct GroupBy : public Operator {
                 provideIU(iu, fmt::format("get<{}>(v)", i));
             }
 
-              fmt::print("size_t hash = std::hash<std::tuple<{}>>{{}}(k);\n", formatTypes(groupKeyIUs.v));
+             // hash parameters
+            for (unsigned i = 0; i < groupKeyIUs.v.size(); i++) {
+                IU* iu = groupKeyIUs.v[i];
+                std::string type = tname(iu->type);  // e.g., "int64_t", "std::string_view", "char"
+
+                if (type == "std::string_view") {
+                    fmt::print("std::string tmp{}(get<{}>(k));\n", i, i);
+                    fmt::print("auto h{} = murmur::murmurHash(tmp{}.data(), tmp{}.size());\n", i, i, i);
+                } else {
+                    fmt::print("auto h{} = murmur::hash64bit(get<{}>(k));\n", i, i);
+                }
+            }
+            // Emit the combined hash using p2c::combineHashes
+            std::vector<std::string> hashNames;
+            for (unsigned i = 0; i < groupKeyIUs.v.size(); i++) {
+                hashNames.push_back(fmt::format("h{}", i));
+            }
+            if (hashNames.empty()) {
+                fmt::print("size_t hash = 0x517cc1b727220a95ul;\n");  // fallback constant seed
+            } else {
+                fmt::print("size_t hash = p2c::combineHashes({});\n", fmt::join(hashNames, ", "));
+            }
+
+            
             fmt::print("size_t partitionId = hash & ({}-1); // q02 and q03 always put into partition0 ( with top bits ) so get low 8 bits for partitioning\n", num_partitions);
              fmt::print("uint64_t randomized = hll_hash(hash);\n");       
             fmt::print("localHLLs[partitionId].add(randomized);\n");

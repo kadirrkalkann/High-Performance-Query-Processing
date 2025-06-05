@@ -99,13 +99,35 @@ struct LeftAntiJoin : public HashJoin {
 
                 
 
-                fmt::print("auto keyinner = std::make_tuple({});\n", formatVarnames(leftKeyIUs));
+                 for (unsigned i = 0; i < leftKeyIUs.size(); i++) {
+                    IU* iu = leftKeyIUs[i];
+                    std::string type = tname(iu->type);  // e.g., "int64_t", "std::string_view", "char"
 
-
-
-                 fmt::print("size_t hash = std::hash<std::tuple<{}>> {{}}({});\n",
-                        formatTypes(leftKeyIUs), "keyinner");
-                    fmt::print("size_t bucket = hash & ({} - 1);\n", table_size);
+                    if (type == "std::string_view") {
+                        fmt::print("std::string tmp{}(get<{}>(current->data));\n", i, i);
+                        fmt::print("auto h{} = murmur::murmurHash(tmp{}.data(), tmp{}.size());\n", i, i, i);
+                    }
+                    
+                    else {
+                        fmt::print("auto h{} = murmur::hash64bit(get<{}>(current->data));\n", i, i);
+                    }
+                }
+                // Emit the combined hash using p2c::combineHashes
+                std::vector<std::string> hashNames;
+                for (unsigned i = 0; i < leftKeyIUs.size(); i++) {
+                    hashNames.push_back(fmt::format("h{}", i));
+                }
+                if (hashNames.empty()) {
+                    fmt::print("size_t hash = 0x517cc1b727220a95ul;\n");  // fallback constant seed
+                } else {
+                    fmt::print("size_t hash = p2c::combineHashes({});\n", fmt::join(hashNames, ", "));
+                }
+                    
+                    
+                    
+                    
+                    
+                        fmt::print("size_t bucket = hash & ({} - 1);\n", table_size);
 
                 fmt::print("// Atomic CAS loop\n");
                 fmt::print("{}* oldPointer;\n", HashEntry);
@@ -130,11 +152,36 @@ struct LeftAntiJoin : public HashJoin {
        
     
         right->produce(rightRequiredIUs, [&]() {
-            fmt::print("auto probe_anti_key = std::make_tuple({});\n", formatVarnames(rightKeyIUs));
             
+                   // hash parameters
+                for (unsigned i = 0; i < rightKeyIUs.size(); i++) {
+                    IU* iu = rightKeyIUs[i];
+                    std::string type = tname(iu->type);  // e.g., "int64_t", "std::string_view", "char"
+                    std::string name = iu->varname;
 
-                        fmt::print("size_t hash = std::hash<std::tuple<{}>> {{}}({});\n",formatTypes(rightKeyIUs), "probe_anti_key");
-                    fmt::print("size_t pos_anti_probe = hash & ({} - 1);\n", table_size);
+                    if (type == "std::string_view") {
+                        fmt::print("std::string tmp{}({});\n", i, name);
+                        fmt::print("auto h{} = murmur::murmurHash(tmp{}.data(), tmp{}.size());\n", i, i, i);
+                    }  else {
+                        fmt::print("auto h{} = murmur::hash64bit({});\n", i, name);
+                    }
+                }
+                // Emit the combined hash using p2c::combineHashes
+                std::vector<std::string> hashNames;
+                for (unsigned i = 0; i < rightKeyIUs.size(); i++) {
+                    hashNames.push_back(fmt::format("h{}", i));
+                }
+                if (hashNames.empty()) {
+                    fmt::print("size_t hash = 0x517cc1b727220a95ul;\n");  // fallback constant seed
+                } else {
+                    fmt::print("size_t hash = p2c::combineHashes({});\n", fmt::join(hashNames, ", "));
+                }
+                    
+                    
+                    
+                    
+                    
+                        fmt::print("size_t pos_anti_probe = hash & ({} - 1);\n", table_size);
 
             genBlock(fmt::format("for (auto* entryanti = {}[pos_anti_probe].load(); entryanti != nullptr; entryanti = entryanti->next.load())", ht.varname), [&]() {
                 // Compare key fields

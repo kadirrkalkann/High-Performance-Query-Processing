@@ -98,19 +98,34 @@ struct InnerJoin : public HashJoin {
                     fmt::print("{}* current = const_cast<{}*>(&buf[i]);\n", HashEntry,HashEntry);
                     fmt::print("// Hash key from the tuple\n");
 
-                    for (unsigned i = 0; i < leftKeyIUs.size(); i++) {
-                        IU* iu = leftKeyIUs[i];
-                        provideIU(iu, fmt::format("std::get<{}>(current->data)", i));
+                       // hash parameters
+                for (unsigned i = 0; i < leftKeyIUs.size(); i++) {
+                    IU* iu = leftKeyIUs[i];
+                    std::string type = tname(iu->type);  // e.g., "int64_t", "std::string_view", "char"
+
+                    if (type == "std::string_view") {
+                        fmt::print("std::string tmp{}(get<{}>(current->data));\n", i, i);
+                        fmt::print("auto h{} = murmur::murmurHash(tmp{}.data(), tmp{}.size());\n", i, i, i);
                     }
-
                     
-
-                    fmt::print("auto keyinner = std::make_tuple({});\n", formatVarnames(leftKeyIUs));
-
-
-                    fmt::print("size_t hash = std::hash<std::tuple<{}>> {{}}({});\n",
-                        formatTypes(leftKeyIUs), "keyinner");
-                    fmt::print("size_t bucket = hash & ({} - 1);\n", table_size);
+                    else {
+                        fmt::print("auto h{} = murmur::hash64bit(get<{}>(current->data));\n", i, i);
+                    }
+                }
+                // Emit the combined hash using p2c::combineHashes
+                std::vector<std::string> hashNames;
+                for (unsigned i = 0; i < leftKeyIUs.size(); i++) {
+                    hashNames.push_back(fmt::format("h{}", i));
+                }
+                if (hashNames.empty()) {
+                    fmt::print("size_t hash = 0x517cc1b727220a95ul;\n");  // fallback constant seed
+                } else {
+                    fmt::print("size_t hash = p2c::combineHashes({});\n", fmt::join(hashNames, ", "));
+                }
+                
+                
+                
+                fmt::print("size_t bucket = hash & ({} - 1);\n", table_size);
 
 
                     
@@ -143,11 +158,35 @@ struct InnerJoin : public HashJoin {
        // Right side probing
         right->produce(rightRequiredIUs, [&]() {
 
-            fmt::print("auto probeinnerkey = std::make_tuple({});\n", formatVarnames(rightKeyIUs));
+           
+
+                   // hash parameters
+                for (unsigned i = 0; i < rightKeyIUs.size(); i++) {
+                    IU* iu = rightKeyIUs[i];
+                    std::string type = tname(iu->type);  // e.g., "int64_t", "std::string_view", "char"
+                    std::string name = iu->varname;
+
+                    if (type == "std::string_view") {
+                        fmt::print("std::string tmp{}({});\n", i, name);
+                        fmt::print("auto h{} = murmur::murmurHash(tmp{}.data(), tmp{}.size());\n", i, i, i);
+                    }  else {
+                        fmt::print("auto h{} = murmur::hash64bit({});\n", i, name);
+                    }
+                }
+                // Emit the combined hash using p2c::combineHashes
+                std::vector<std::string> hashNames;
+                for (unsigned i = 0; i < rightKeyIUs.size(); i++) {
+                    hashNames.push_back(fmt::format("h{}", i));
+                }
+                if (hashNames.empty()) {
+                    fmt::print("size_t hash = 0x517cc1b727220a95ul;\n");  // fallback constant seed
+                } else {
+                    fmt::print("size_t hash = p2c::combineHashes({});\n", fmt::join(hashNames, ", "));
+                }
+                    
             
             
-            fmt::print("size_t hash = std::hash<std::tuple<{}>> {{}}({});\n",formatTypes(rightKeyIUs), "probeinnerkey");
-                    fmt::print("size_t pos_inner_probe = hash & ({} - 1);\n", table_size);
+            fmt::print("size_t pos_inner_probe = hash & ({} - 1);\n", table_size);
     
             genBlock(fmt::format("for (auto* entryprobe = {}[pos_inner_probe].load(); entryprobe != nullptr; entryprobe = entryprobe->next.load())", ht.varname), [&]() {
                 
