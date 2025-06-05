@@ -27,7 +27,7 @@ void parallel_for( BlockedRange range, const std::function<void(BlockedRange)>& 
 
     //size_t threads = std::thread::hardware_concurrency(); //number of hardware threads.
     //if (threads == 0) threads = 4; // fallback
-    size_t threads=4;
+    size_t threads=8;
     size_t total = range.end - range.begin;
     size_t morsel_size = std::max<size_t>(1, total / (threads * 3)); //  //  around 3 morsels per thread (so threads can steal)
 
@@ -298,11 +298,11 @@ struct CustomHashTable {
     std::array<Entry, Capacity> entries;
     size_t entryCount = 0;
 
-    std::function<size_t(const Key&)> hasher = std::hash<Key>{};
+    
     std::function<bool(const Key&, const Key&)> key_equal = std::equal_to<Key>{};
 
-    void insert(const Key& k, const Value& v) {
-        size_t pos = hasher(k) % Capacity;
+    void insert(size_t hash, const Key& k, const Value& v) {
+        size_t pos = hash % Capacity;
         for (size_t i = 0; i < Capacity; ++i) {
             size_t idx = (pos + i) % Capacity;
             Entry& e = entries[idx];
@@ -323,8 +323,8 @@ struct CustomHashTable {
         // Table full — must be evicted externally
     }
 
-    Value* find(const Key& k) {
-        size_t pos = hasher(k) % Capacity;
+    Value* find(size_t hash,const Key& k) {
+        size_t pos = hash % Capacity;
         for (size_t i = 0; i < Capacity; ++i) {
             size_t idx = (pos + i) % Capacity;
             Entry& e = entries[idx];
@@ -371,7 +371,7 @@ struct CustomHLLHashTable {
     std::unique_ptr<Entry[]> entries;
     size_t capacity;
     size_t bucket_mask;
-    static constexpr size_t max_probe = 16;
+    static constexpr size_t max_probe = 2048;
 
     explicit CustomHLLHashTable(size_t capacity_)
         : entries(std::make_unique<Entry[]>(capacity_)),
@@ -381,12 +381,13 @@ struct CustomHLLHashTable {
         assert((capacity_ & (capacity_ - 1)) == 0 && "Capacity must be power of 2!");
     }
 
-    bool insert(const Key& key, const Value& value) {
-        size_t hash = std::hash<Key>{}(key);
-        size_t bucket = hash & bucket_mask;
+    bool insert(size_t num_partitions, size_t local_bucket_size, size_t hash,const Key& key, const Value& value) {
 
-        for (size_t i = 0; i < max_probe; ++i) {
-            size_t idx = (bucket + i) & bucket_mask;
+        size_t base= (hash & (num_partitions-1))*local_bucket_size; // Use full hash for global table
+        size_t bucket = hash & ((local_bucket_size * num_partitions) -1);
+
+        for (size_t i = 0; i < local_bucket_size; ++i) {
+            size_t idx = ((bucket + i) % local_bucket_size) + base; // Wrap around within the local bucket size
             auto& e = entries[idx];
             if (!e.valid || e.key == key) {
                 e.key = key;
@@ -396,20 +397,22 @@ struct CustomHLLHashTable {
             }
         }
         return false;
+
     }
 
-    Value* find(const Key& key) {
-        size_t hash = std::hash<Key>{}(key);
-        size_t bucket = hash & bucket_mask;
+    Value* find(size_t num_partitions, size_t local_bucket_size, size_t hash, const Key& key) {
+        size_t base= (hash & (num_partitions-1))*local_bucket_size; // Use full hash for global table
+        size_t bucket = hash & ((local_bucket_size * num_partitions) -1);
 
-        for (size_t i = 0; i < max_probe; ++i) {
-            size_t idx = (bucket + i) & bucket_mask;
+        for (size_t i = 0; i < local_bucket_size; ++i) {
+            size_t idx = ((bucket + i) % local_bucket_size) + base; // Wrap around within the local bucket size
             auto& e = entries[idx];
             if (e.valid && e.key == key) {
                 return &e.value;
             }
         }
         return nullptr;
+
     }
 
     void clear() {

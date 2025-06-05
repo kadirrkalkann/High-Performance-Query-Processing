@@ -307,9 +307,9 @@ struct GroupBy : public Operator {
                         
                         
                         fmt::print("size_t partitionId = hash & ({}-1); // q02 and q03 always put into partition0 ( with top bits ) so get low 8 bits for partitioning\n", num_partitions);
-                        fmt::print("uint64_t randomized1 = hll_hash(hash);\n");
+                        //fmt::print("uint64_t randomized1 = hll_hash(hash);\n");
                         
-                        fmt::print("localHLLs[partitionId].add(randomized1);\n");
+                        fmt::print("localHLLs[partitionId].add(hash);\n");
                         //fmt::print("{}[partitionId].insert(k);\n", unordered_set);
                         fmt::print("auto& buf = {}.local(partitionId);\n", parallelpartitionbuffer);
 
@@ -474,8 +474,8 @@ struct GroupBy : public Operator {
 
             
             fmt::print("size_t partitionId = hash & ({}-1); // q02 and q03 always put into partition0 ( with top bits ) so get low 8 bits for partitioning\n", num_partitions);
-             fmt::print("uint64_t randomized = hll_hash(hash);\n");       
-            fmt::print("localHLLs[partitionId].add(randomized);\n");
+             //fmt::print("uint64_t randomized = hll_hash(hash);\n");       
+            fmt::print("localHLLs[partitionId].add(hash);\n");
             //fmt::print("{}[partitionId].insert(k);\n", unordered_set);
              fmt::print("    auto& buf = {}.local(partitionId);\n", parallelpartitionbuffer);
 
@@ -505,7 +505,7 @@ struct GroupBy : public Operator {
         
         
         
-        /*genBlock(fmt::format("for (size_t pid = 0; pid < 256; ++pid)"), [&]() {
+       /* genBlock(fmt::format("for (size_t pid = 0; pid < 256; ++pid)"), [&]() {
 
                        fmt::print("std::cout << \"Partition = \" << pid <<  \"count = \" <<  {}[pid].size() << std::endl;\n",unordered_set);
 
@@ -546,7 +546,8 @@ struct GroupBy : public Operator {
 
                        
                     });
-                    // fmt::print("std::cout << \"estimated max cardinal = \" << {} <<  std::endl;\n", estimated_cardinality);
+                    
+                    
 
 
 
@@ -563,8 +564,11 @@ struct GroupBy : public Operator {
 
               // 2. Create global hash table
         // This is the hash table that will be used to store the final results
+            fmt::print("{} = std::bit_ceil({});\n",estimated_cardinality, estimated_cardinality);
+            fmt::print("std::cout << \"estimated_cardinality = \" << {} <<  std::endl;\n", estimated_cardinality);
             auto capacity = genVar("capacity");
-            fmt::print("size_t {} = std::bit_ceil({}*{});\n",capacity,estimated_cardinality, num_partitions);
+            fmt::print("size_t {} = {}*{};\n",capacity,estimated_cardinality, num_partitions);
+            fmt::print("std::cout << \"num_partitions = \" << {} <<  std::endl;\n", num_partitions);
 
              auto globalHT = genVar("globalHT");
 
@@ -612,11 +616,34 @@ struct GroupBy : public Operator {
                             fmt::print("auto key = std::make_tuple({});\n", fmt::join(keyElems, ", "));
                             //fmt::print("std::cout << \"Key = (\" << std::get<0>(key) << \", \" << std::get<1>(key) << \")\\n\";\n");
 
+                            // Emit group keys
+                            for (unsigned i = 0; i < groupKeyIUs.v.size(); i++) {
+                                IU* iu = groupKeyIUs.v[i];
+                                std::string type = tname(iu->type);  // e.g., "int64_t", "std::string_view", "char"
+
+                                if (type == "std::string_view") {
+                                    fmt::print("std::string tmp{}(get<{}>(entry));\n", i, i);
+                                    fmt::print("auto h{} = murmur::murmurHash(tmp{}.data(), tmp{}.size());\n", i, i, i);
+                                } else {
+                                    fmt::print("auto h{} = murmur::hash64bit(get<{}>(entry));\n", i, i);
+                                }
+                            }
+                            // Emit the combined hash using p2c::combineHashes
+                            std::vector<std::string> hashNames;
+                            for (unsigned i = 0; i < groupKeyIUs.v.size(); i++) {
+                                hashNames.push_back(fmt::format("h{}", i));
+                            }
+                            if (hashNames.empty()) {
+                                fmt::print("size_t hash = 0x517cc1b727220a95ul;\n");  // fallback constant seed
+                            } else {
+                                fmt::print("size_t hash = p2c::combineHashes({});\n", fmt::join(hashNames, ", "));
+                            }
+
 
                             
                            
                             
-                            fmt::print("auto* agg = {}.find(key);\n",globalHT);
+                            fmt::print("auto* agg = {}.find({},{},hash,key);\n",globalHT, num_partitions, estimated_cardinality);
 
                             // if (it == ht.end()) // if key is not found then insert
                             genBlock("if (!agg)", [&]() {
@@ -627,11 +654,15 @@ struct GroupBy : public Operator {
                                 }
 
                                 
-                                fmt::print("{}.insert( key, std::make_tuple({}));\n", globalHT,fmt::join(initValues, ", "));
+                                fmt::print("{}.insert( {},{},hash, key, std::make_tuple({}));\n", globalHT, num_partitions, estimated_cardinality,fmt::join(initValues, ", "));
 
-                                fmt::print("bool inserted= {}.insert(key, std::make_tuple({}));\n", globalHT,fmt::join(initValues, ", "));
-                                 genBlock("if (!inserted)", [&]() {
-                            
+                                
+                                
+                                fmt::print("bool inserted= {}.insert({},{},hash,key, std::make_tuple({}));\n", globalHT, num_partitions, estimated_cardinality,fmt::join(initValues, ", "));
+                                 
+                                
+                                genBlock("if (!inserted)", [&]() {
+                                        fmt::print("std::cout << \"not inserted = \"  <<  std::endl;\n");
 
                                 });
 
