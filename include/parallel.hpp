@@ -361,6 +361,72 @@ struct CustomHashTable {
 };
 
 template <typename Key, typename Value>
+struct PartitionHashTable {
+    struct Entry {
+        Key key;
+        Value value;
+        bool valid = false;
+    };
+
+    std::unique_ptr<Entry[]> entries;
+    size_t capacity;
+    size_t bucket_mask;
+
+    explicit PartitionHashTable(size_t capacity_)
+        : entries(std::make_unique<Entry[]>(capacity_)),
+          capacity(capacity_),
+          bucket_mask(capacity_ - 1)
+    {
+        assert((capacity_ & (capacity_ - 1)) == 0 && "Capacity must be power of 2!");
+    }
+
+    bool insert(size_t shift,size_t hash,const Key& key, const Value& value) {
+        
+        
+        size_t bucket = (hash >> shift) & bucket_mask;
+
+        for (size_t i = 0; i < capacity; ++i) {
+            size_t idx = (bucket + i) & bucket_mask;
+            auto& e = entries[idx];
+            if (!e.valid || e.key == key) {
+                e.key = key;
+                e.value = value;
+                e.valid = true;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    Value* find(size_t shift, size_t hash,const Key& key) {
+
+        size_t bucket = (hash >> shift) & bucket_mask;
+
+        for (size_t i = 0; i < capacity; ++i) {
+            size_t idx = (bucket + i) & bucket_mask;
+            auto& e = entries[idx];
+            if (e.valid && e.key == key) {
+                return &e.value;
+            }
+        }
+        return nullptr;
+    }
+
+    void clear() {
+        for (size_t i = 0; i < capacity; ++i)
+            entries[i].valid = false;
+    }
+
+    bool is_valid(size_t idx) const {
+        return entries[idx].valid;
+    }
+
+    const Entry& entry_at(size_t idx) const {
+    return entries[idx];
+}
+};
+
+template <typename Key, typename Value>
 struct CustomHLLHashTable {
     struct Entry {
         Key key;
@@ -381,39 +447,122 @@ struct CustomHLLHashTable {
         assert((capacity_ & (capacity_ - 1)) == 0 && "Capacity must be power of 2!");
     }
 
-    bool insert(size_t num_partitions, size_t local_bucket_size, size_t hash,const Key& key, const Value& value) {
+    bool insert(size_t num_partitions, size_t local_bucket_size, size_t hash, const Key& key, const Value& value) {
+    size_t pid = hash & (num_partitions - 1);                  // Partition ID
+    size_t base = pid * local_bucket_size;                     // Partition start index
+    size_t local_bucket = (hash >> std::countr_zero(num_partitions)) & (local_bucket_size - 1); // Offset inside partition
 
-        size_t base= (hash & (num_partitions-1))*local_bucket_size; // Use full hash for global table
-        size_t bucket = hash & ((local_bucket_size * num_partitions) -1);
-
-        for (size_t i = 0; i < local_bucket_size; ++i) {
-            size_t idx = ((bucket + i) % local_bucket_size) + base; // Wrap around within the local bucket size
-            auto& e = entries[idx];
-            if (!e.valid || e.key == key) {
-                e.key = key;
-                e.value = value;
-                e.valid = true;
-                return true;
-            }
+    for (size_t i = 0; i < local_bucket_size; ++i) {
+        size_t local_idx = (local_bucket + i) % local_bucket_size;
+        size_t idx = base + local_idx;
+        auto& e = entries[idx];
+        if (!e.valid || e.key == key) {
+            e.key = key;
+            e.value = value;
+            e.valid = true;
+            return true;
         }
-        return false;
-
     }
+    return false; // Partition full
+}
 
-    Value* find(size_t num_partitions, size_t local_bucket_size, size_t hash, const Key& key) {
-        size_t base= (hash & (num_partitions-1))*local_bucket_size; // Use full hash for global table
-        size_t bucket = hash & ((local_bucket_size * num_partitions) -1);
+    Value* find(size_t num_partitions, size_t local_bucket_size, size_t hash,const Key& key) {
+        size_t pid = hash & (num_partitions - 1);                  // Partition ID  682
+        size_t base = pid * local_bucket_size;                     // Partition start index 682 * 32 = 21,824  [21824, 21855]
+        size_t local_bucket = (hash >> std::countr_zero(num_partitions)) & (local_bucket_size - 1); // Offset inside partition  [0, 31]
 
         for (size_t i = 0; i < local_bucket_size; ++i) {
-            size_t idx = ((bucket + i) % local_bucket_size) + base; // Wrap around within the local bucket size
+            size_t local_idx = (local_bucket + i) % local_bucket_size;
+            size_t idx = base + local_idx; // ensure probing stays inside the partition
             auto& e = entries[idx];
             if (e.valid && e.key == key) {
                 return &e.value;
             }
         }
         return nullptr;
-
     }
+
+
+
+    void clear() {
+        for (size_t i = 0; i < capacity; ++i)
+            entries[i].valid = false;
+    }
+
+    bool is_valid(size_t idx) const {
+        return entries[idx].valid;
+    }
+
+    Entry& entry_at(size_t idx) {
+        return entries[idx];
+    }
+};
+
+
+/*template <typename Key, typename Value>
+struct CustomHLLHashTable {
+    struct Entry {
+        Key key;
+        Value value;
+        std::atomic_thread_fence(std::memory_order_release);
+        e.valid.store(true, std::memory_order_relaxed);  // valid set last
+    };
+
+    std::unique_ptr<Entry[]> entries;
+    size_t capacity;
+    size_t bucket_mask;
+    static constexpr size_t max_probe = 2048;
+
+    explicit CustomHLLHashTable(size_t capacity_)
+        : entries(std::make_unique<Entry[]>(capacity_)),
+          capacity(capacity_),
+          bucket_mask(capacity_ - 1)
+    {
+        assert((capacity_ & (capacity_ - 1)) == 0 && "Capacity must be power of 2!");
+    }
+
+    bool insert(size_t num_partitions, size_t local_bucket_size, size_t hash, const Key& key, const Value& value) {
+    size_t pid = hash & (num_partitions - 1);                  // Partition ID
+    size_t base = pid * local_bucket_size;                     // Partition start index
+    size_t local_bucket = (hash >> std::countr_zero(num_partitions)) & (local_bucket_size - 1); // Offset inside partition
+
+    for (size_t i = 0; i < local_bucket_size; ++i) {
+        size_t local_idx = (local_bucket + i) % local_bucket_size;
+        size_t idx = base + local_idx;
+        auto& e = entries[idx];
+        if (!e.valid.load(std::memory_order_relaxed)) {
+                e.key = key;
+                e.value = value;
+                std::atomic_thread_fence(std::memory_order_release);
+                e.valid.store(true, std::memory_order_relaxed);
+                return true;
+            } else if (e.key == key) {
+                return true;  // Already inserted
+        }
+    }
+    return false; // Partition full
+}
+
+    Value* find(size_t num_partitions, size_t local_bucket_size, size_t hash,const Key& key) {
+        size_t pid = hash & (num_partitions - 1);                  // Partition ID  682
+        size_t base = pid * local_bucket_size;                     // Partition start index 682 * 32 = 21,824  [21824, 21855]
+        size_t local_bucket = (hash >> std::countr_zero(num_partitions)) & (local_bucket_size - 1); // Offset inside partition  [0, 31]
+
+        for (size_t i = 0; i < local_bucket_size; ++i) {
+            size_t local_idx = (local_bucket + i) % local_bucket_size;
+            size_t idx = base + local_idx; // ensure probing stays inside the partition
+            auto& e = entries[idx];
+            if (e.valid.load(std::memory_order_relaxed)) {
+                std::atomic_thread_fence(std::memory_order_acquire);
+                if (e.key == key) {
+                    return &e.value;
+                }
+            }
+        }
+        return nullptr;
+    }
+
+
 
     void clear() {
         for (size_t i = 0; i < capacity; ++i)
@@ -491,7 +640,7 @@ struct CustomGlobalHashTable {
     Entry& entry_at(size_t index) {
         return entries[index];
     }
-};
+};*/
 
 
 template <typename Key, typename Value, size_t Capacity>

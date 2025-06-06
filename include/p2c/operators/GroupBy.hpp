@@ -534,7 +534,7 @@ struct GroupBy : public Operator {
 
                                     fmt::print(" size_t estimate = localHLLs[pid].estimate();\n");
                                     genBlock(fmt::format("if (estimate > {})",estimated_cardinality ), [&]() {
-                                        fmt::print(" {} = estimate;\n",estimated_cardinality);
+                                        fmt::print(" {} = 1000;\n",estimated_cardinality);
 
 
 
@@ -570,12 +570,32 @@ struct GroupBy : public Operator {
             fmt::print("size_t {} = {}*{};\n",capacity,estimated_cardinality, num_partitions);
             fmt::print("std::cout << \"num_partitions = \" << {} <<  std::endl;\n", num_partitions);
 
-             auto globalHT = genVar("globalHT");
+             /*auto globalHT = genVar("globalHT");
 
             fmt::print("CustomHLLHashTable<tuple<{}>, tuple<{}>>{}({});\n",
                 formatTypes(groupKeyIUs.v),
                 formatTypes(resultIUs()), globalHT,
-            capacity);
+            capacity);*/
+
+                auto HTarray = genVar("HTarray");
+            fmt::print("std::vector<PartitionHashTable<tuple<{}>, tuple<{}>>> {};\n",
+                formatTypes(groupKeyIUs.v),
+                formatTypes(resultIUs()),
+            HTarray);
+
+            fmt::print("{}.reserve({});\n",HTarray, num_partitions);
+            
+
+            genBlock(fmt::format("for (size_t i = 0; i < {}; ++i)", num_partitions), [&]() {
+
+                fmt::print("{}.emplace_back({});\n",HTarray, estimated_cardinality);
+
+                
+
+
+                
+            });
+
 
 
           
@@ -585,8 +605,15 @@ struct GroupBy : public Operator {
         genBlock(fmt::format("parallel_for(BlockedRange{{0, {}}}, [&](BlockedRange r)", num_partitions), [&]() {
             
             
+            fmt::print("size_t shift = std::countr_zero({});\n", num_partitions);  // fallback constant seed
+            
+            
             auto pidVar = genVar("pid");
             genBlock(fmt::format("for (size_t {} = r.begin; {} < r.end; ++{})", pidVar, pidVar, pidVar), [&]() {
+                fmt::print("auto& hashTable = {}[{}];\n",HTarray,pidVar );
+
+
+
               genBlock(fmt::format("for (const auto& threadPartitionArray : {})",parallelpartitionbuffer), [&]() {
                    fmt::print("const auto& buf = threadPartitionArray[{}];\n",pidVar );
                    auto iVar = genVar("i");
@@ -643,7 +670,7 @@ struct GroupBy : public Operator {
                             
                            
                             
-                            fmt::print("auto* agg = {}.find({},{},hash,key);\n",globalHT, num_partitions, estimated_cardinality);
+                            fmt::print("auto* agg = hashTable.find(shift,hash,key);\n");
 
                             // if (it == ht.end()) // if key is not found then insert
                             genBlock("if (!agg)", [&]() {
@@ -654,15 +681,30 @@ struct GroupBy : public Operator {
                                 }
 
                                 
-                                fmt::print("{}.insert( {},{},hash, key, std::make_tuple({}));\n", globalHT, num_partitions, estimated_cardinality,fmt::join(initValues, ", "));
+                                fmt::print("hashTable.insert(shift,hash, key, std::make_tuple({}));\n", fmt::join(initValues, ", "));
 
                                 
                                 
-                                fmt::print("bool inserted= {}.insert({},{},hash,key, std::make_tuple({}));\n", globalHT, num_partitions, estimated_cardinality,fmt::join(initValues, ", "));
+                                fmt::print("bool inserted= hashTable.insert(shift,hash,key, std::make_tuple({}));\n",fmt::join(initValues, ", "));
                                  
                                 
                                 genBlock("if (!inserted)", [&]() {
-                                        fmt::print("std::cout << \"not inserted = \"  <<  std::endl;\n");
+
+                                        fmt::print(" size_t pid1 = (hash & ({}-1));\n", num_partitions); // Use full hash for global table
+                                        
+                                        fmt::print("std::cout << \" = \"  << hashTable.capacity<<  \"pid1  \" << pid1 << std::endl;\n",pidVar );
+                                        fmt::print("std::cout << \"not inserted = \"  << std::endl;\n");
+                                        
+                                        /*fmt::print("std::cout << \"not inserted = \"  <<  std::endl;\n");
+                                        fmt::print(" size_t estimated_cardinality = {};\n", estimated_cardinality); // Use full hash for global table
+                                        
+                                        fmt::print(" size_t base = (hash & ({}-1))*{};\n", num_partitions, estimated_cardinality); // Use full hash for global table
+                                        fmt::print(" size_t bucket = hash & (({} * {}) -1);\n", estimated_cardinality, num_partitions); // Use full hash for global table
+                                        fmt::print(" size_t shift = static_cast<size_t>(std::log2({}));\n",  num_partitions); // Use full hash for global table
+                                        fmt::print(" size_t local_bucket = (hash >> shift) & ({} - 1);\n",num_partitions, estimated_cardinality); // Use full hash for global table
+                                        
+                                        
+                                        fmt::print("std::cout <<  \" local_bucket = \"  << local_bucket  <<\" base = \"  << base <<  \" bucket = \"  << bucket  << \" pid = \"  << pid  << \" estimated_cardinality = \"  << estimated_cardinality  << std::endl;\n");*/
 
                                 });
 
@@ -714,10 +756,16 @@ fmt::print(");\n");
 
         genBlock(fmt::format("for (size_t {} = r.begin; {} < r.end; ++{})", iVar, iVar, iVar), [&]() {
 
-            fmt::print("if (!{}.is_valid({})) continue;\n", globalHT, iVar);
+             fmt::print("size_t pid = {} / {};\n",iVar, estimated_cardinality);
+              fmt::print("size_t local_idx = {} % {};\n", iVar, estimated_cardinality);
+              fmt::print("const auto& hashTable = {}[pid];\n", HTarray);
+
+          
+
+
+            fmt::print("if (!hashTable.is_valid(local_idx)) continue;\n");
             
-            
-            fmt::print("auto& entry = {}.entry_at({});\n", globalHT, iVar);
+            fmt::print("const auto& entry = hashTable.entry_at(local_idx);\n");
 
             fmt::print("const auto& key = entry.key;\n");
             fmt::print("const auto& agg = entry.value;\n");
