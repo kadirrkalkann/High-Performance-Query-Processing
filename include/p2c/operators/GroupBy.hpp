@@ -534,7 +534,7 @@ struct GroupBy : public Operator {
 
                                     fmt::print(" size_t estimate = localHLLs[pid].estimate();\n");
                                     genBlock(fmt::format("if (estimate > {})",estimated_cardinality ), [&]() {
-                                        fmt::print(" {} = 1000;\n",estimated_cardinality);
+                                        fmt::print(" {} = estimate;\n",estimated_cardinality);
 
 
 
@@ -578,7 +578,7 @@ struct GroupBy : public Operator {
             capacity);*/
 
                 auto HTarray = genVar("HTarray");
-            fmt::print("std::vector<PartitionHashTable<tuple<{}>, tuple<{}>>> {};\n",
+            fmt::print("std::vector<PartitionHashTableChained<tuple<{}>, tuple<{}>>> {};\n",
                 formatTypes(groupKeyIUs.v),
                 formatTypes(resultIUs()),
             HTarray);
@@ -763,11 +763,13 @@ fmt::print(");\n");
           
 
 
-            fmt::print("if (!hashTable.is_valid(local_idx)) continue;\n");
             
-            fmt::print("const auto& entry = hashTable.entry_at(local_idx);\n");
+            
+            fmt::print("const auto& chain = hashTable.entry_at(local_idx);\n");
 
-            fmt::print("const auto& key = entry.key;\n");
+            genBlock(fmt::format("for (const auto& entry : chain)"), [&]() {
+
+                 fmt::print("const auto& key = entry.key;\n");
             fmt::print("const auto& agg = entry.value;\n");
 
         
@@ -787,6 +789,14 @@ fmt::print(");\n");
             }
 
             consume();
+
+                
+
+
+                
+            });
+
+           
         });
     });
     fmt::print(");\n");  // End of parallel_for*/

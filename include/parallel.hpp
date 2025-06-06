@@ -25,9 +25,9 @@ struct BlockedRange {
 
 void parallel_for( BlockedRange range, const std::function<void(BlockedRange)>& cb) {
 
-    //size_t threads = std::thread::hardware_concurrency(); //number of hardware threads.
-    //if (threads == 0) threads = 4; // fallback
-    size_t threads=8;
+    size_t threads = std::thread::hardware_concurrency(); //number of hardware threads.
+    if (threads == 0) threads = 4; // fallback
+    //size_t threads=32;
     size_t total = range.end - range.begin;
     size_t morsel_size = std::max<size_t>(1, total / (threads * 3)); //  //  around 3 morsels per thread (so threads can steal)
 
@@ -357,6 +357,64 @@ struct CustomHashTable {
         for (auto& e : entries)
             e.valid = false;
         entryCount = 0;
+    }
+};
+
+template <typename Key, typename Value>
+struct PartitionHashTableChained {
+    struct Entry {
+        Key key;
+        Value value;
+    };
+
+    std::vector<std::vector<Entry>> buckets;
+    size_t capacity;
+    size_t bucket_mask;
+
+    explicit PartitionHashTableChained(size_t capacity_)
+        : buckets(capacity_), capacity(capacity_), bucket_mask(capacity_ - 1)
+    {
+        assert((capacity_ & (capacity_ - 1)) == 0 && "Capacity must be power of 2!");
+    }
+
+    bool insert(size_t shift, size_t hash, const Key& key, const Value& value) {
+        size_t bucket = (hash >> shift) & bucket_mask;
+        auto& chain = buckets[bucket];
+
+        for (auto& e : chain) {
+            if (e.key == key) {
+                e.value = value;
+                return true;
+            }
+        }
+
+        chain.push_back({key, value});
+        return true;
+    }
+
+    Value* find(size_t shift, size_t hash, const Key& key) {
+        size_t bucket = (hash >> shift) & bucket_mask;
+        auto& chain = buckets[bucket];
+
+        for (auto& e : chain) {
+            if (e.key == key)
+                return &e.value;
+        }
+
+        return nullptr;
+    }
+
+    void clear() {
+        for (auto& chain : buckets)
+            chain.clear();
+    }
+
+    bool is_valid(size_t idx) const {
+        return !buckets[idx].empty();
+    }
+
+    const std::vector<Entry>& entry_at(size_t idx) const {
+        return buckets[idx];
     }
 };
 
