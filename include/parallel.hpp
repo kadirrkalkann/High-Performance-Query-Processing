@@ -446,7 +446,7 @@ struct PartitionHashTable {
         for (size_t i = 0; i < capacity; ++i) {
             size_t idx = (bucket + i) & bucket_mask;
             auto& e = entries[idx];
-            if (!e.valid || e.key == key) {
+            if (!e.valid) {
                 e.key = key;
                 e.value = value;
                 e.valid = true;
