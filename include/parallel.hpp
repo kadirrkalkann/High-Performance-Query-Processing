@@ -870,6 +870,12 @@ public:
         return static_cast<size_t>(estimate);
     }
 
+    void merge(const HyperLogLog& other) {
+        for (size_t i = 0; i < num_registers; ++i) {
+            registers[i] = std::max(registers[i], other.registers[i]);
+        }
+    }
+
 private:
     static uint8_t leading_zeroes(uint64_t x) {
         return static_cast<uint8_t>(__builtin_clzll(x)); // x is never 0 here
