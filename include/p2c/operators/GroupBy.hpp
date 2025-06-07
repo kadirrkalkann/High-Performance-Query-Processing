@@ -596,27 +596,6 @@ struct GroupBy : public Operator {
 
 
 
-                    /*genBlock(fmt::format("for (const auto& localHLLs : {})", threadLocalHLLs), [&]() {
-
-                            genBlock(fmt::format("for (size_t pid = 0; pid < {}; ++pid)", num_partitions), [&]() {
-
-
-                                    fmt::print(" size_t estimate = localHLLs[pid].estimate();\n");
-                                    genBlock(fmt::format("if (estimate > {})",estimated_cardinality ), [&]() {
-                                        fmt::print(" {} = estimate;\n",estimated_cardinality);
-
-
-
-
-                            });
-                        
-                        });
-
-
-                       
-                    });*/
-
-
                     
                     
 
@@ -675,24 +654,7 @@ struct GroupBy : public Operator {
 
 
 
-                auto HTarray = genVar("HTarray");
-            fmt::print("std::vector<PartitionHashTable<tuple<{}>, tuple<{}>>> {};\n",
-                formatTypes(groupKeyIUs.v),
-                formatTypes(resultIUs()),
-            HTarray);
-
-            fmt::print("{}.reserve({});\n",HTarray, num_partitions);
-            
-
-            genBlock(fmt::format("for (size_t i = 0; i < {}; ++i)", num_partitions), [&]() {
-
-                fmt::print("{}.emplace_back({});\n",HTarray, estimated_cardinality);
-
-                
-
-
-                
-            });
+               
 
 
 
@@ -708,7 +670,7 @@ struct GroupBy : public Operator {
             
             auto pidVar = genVar("pid");
             genBlock(fmt::format("for (size_t {} = r.begin; {} < r.end; ++{})", pidVar, pidVar, pidVar), [&]() {
-                fmt::print("auto& hashTable = {}[{}];\n",HTarray,pidVar );
+                
                 //fmt::print(" size_t {} = {}[{}];\n",estimated_cardinality, estimated_cardinalities,pidVar);
 
 
@@ -730,7 +692,7 @@ struct GroupBy : public Operator {
                     std::string type = tname(iu->type);  // e.g., "int64_t", "std::string_view", "char"
 
                     if (type == "std::string_view") {
-                        fmt::print("std::string tmp{}(get<{}>(current->data));\n", i, i);
+                        fmt::print("std::string tmp{}(get<{}>(current->key));\n", i, i);
                         fmt::print("auto h{} = murmur::murmurHash(tmp{}.data(), tmp{}.size());\n", i, i, i);
                     }
                     
@@ -751,7 +713,7 @@ struct GroupBy : public Operator {
                 
                 
                 
-                fmt::print("size_t bucket = hash & ({} - 1);\n", capacity);
+                fmt::print("size_t bucket = (hash >> shift) & ({} - 1);\n", capacity);
 
                 fmt::print(" {}* head = {}[bucket].load(std::memory_order_acquire);\n", HashEntry, castable);
 
@@ -855,7 +817,7 @@ struct GroupBy : public Operator {
         });
 fmt::print(");\n");
 
-fmt::print("std::cout << \"no_distinct_keysin_p0 = \" << {} <<  std::endl;\n", no_distinct_keysin_p0);
+//fmt::print("std::cout << \"no_distinct_keysin_p0 = \" << {} <<  std::endl;\n", no_distinct_keysin_p0);
 
 
     // 3. Parallel emit logic
