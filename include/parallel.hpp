@@ -11,6 +11,11 @@
 #include <cstddef>
 #include <cassert>
 #include <array>
+#include <cmath>
+#include <cstdint>
+#include <limits>
+#include <unordered_set>
+#include <chrono>
 
 namespace hpqp {
 
@@ -23,8 +28,112 @@ void parallel_for( BlockedRange range, const std::function<void(BlockedRange)>& 
 
     size_t threads = std::thread::hardware_concurrency(); //number of hardware threads.
     if (threads == 0) threads = 4; // fallback
+    //size_t threads=32;
+    size_t total = range.end - range.begin;
+    size_t morsel_size = std::max<size_t>(1, total / (threads * 3)); //  //  around 3 morsels per thread (so threads can steal)
+
+    std::atomic<size_t> next(range.begin);
+
+    std::vector<std::thread> workers;
     
-    const size_t morsel_size = 100000;  // one morsel size
+
+    for (size_t t = 0; t < threads; ++t) {
+        workers.emplace_back([&, t]() {
+           
+            while (true) {
+                size_t start = next.fetch_add(morsel_size);
+                if (start >= range.end) // completed
+                    break;
+
+                size_t end = std::min(start + morsel_size, range.end);
+                cb(BlockedRange{start, end});
+            }
+        });
+    }
+
+    for (auto& thread : workers)
+        thread.join();
+
+    // Add this to make sure everything is visible globally:
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+}
+
+void parallel_for_debug( BlockedRange range, const std::function<void(BlockedRange)>& cb) {
+
+    size_t threads = std::thread::hardware_concurrency(); //number of hardware threads.
+    if (threads == 0) threads = 4; // fallback
+    //size_t threads=32;
+    size_t total = range.end - range.begin;
+     size_t morsel_size = std::max<size_t>(1, total / (threads * 3)); //  //  around 3 morsels per thread (so threads can steal)
+
+    std::atomic<size_t> next(range.begin);
+
+    std::vector<std::thread> workers;
+    std::mutex mu;
+
+    for (size_t t = 0; t < threads; ++t) {
+        
+        workers.emplace_back([&, tid = t]() {
+            int chunkCount = 0;
+            while (true) {
+                size_t start = next.fetch_add(morsel_size);
+                if (start >= range.end) // completed
+                    break;
+
+                size_t end = std::min(start + morsel_size, range.end);
+                chunkCount += morsel_size;
+                cb(BlockedRange{start, end});
+            }
+            std::lock_guard<std::mutex> lock(mu); // protect std::cout
+            std::cout << "Thread " << tid << " got " << chunkCount << " chunks.\n";
+            
+        });
+    }
+
+    for (auto& thread : workers)
+        thread.join();
+
+    // Add this to make sure everything is visible globally:
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+}
+
+void static_parallel_for(BlockedRange range, const std::function<void(BlockedRange)>& cb) {
+    size_t threads = std::thread::hardware_concurrency();
+    if (threads == 0) threads = 4;
+
+    size_t total = range.end - range.begin;
+    size_t chunk = (total + threads - 1) / threads; // ceil division
+
+    std::vector<std::thread> workers;
+    //std::mutex mu;
+
+    for (size_t t = 0; t < threads; ++t) {
+        //int chunkCount = 0;
+        size_t start = range.begin + t * chunk;
+        size_t end = std::min(start + chunk, range.end);
+        if (start >= end)
+            break; // No work for this thread
+
+        workers.emplace_back([=]() {
+            
+            cb(BlockedRange{start, end});
+        });
+
+       // std::lock_guard<std::mutex> lock(mu); // protect std::cout
+         //   std::cout << "Thread " << t << " got " << chunkCount << " chunks.\n";
+    }
+
+    for (auto& thread : workers)
+        thread.join();
+}
+
+
+void parallel_for_partitions( BlockedRange range, const std::function<void(BlockedRange)>& cb) {
+
+    //size_t threads = std::thread::hardware_concurrency(); //number of hardware threads.
+    //if (threads == 0) threads = 4; // fallback
+    size_t threads =2;
+    const size_t morsel_size = 4;  // one morsel size
     std::atomic<size_t> next(range.begin);
 
     std::vector<std::thread> workers;
@@ -48,6 +157,9 @@ void parallel_for( BlockedRange range, const std::function<void(BlockedRange)>& 
     // Add this to make sure everything is visible globally:
     std::atomic_thread_fence(std::memory_order_seq_cst);
 }
+
+
+
 
 
 // for localbuffer t is : ThreadLocalBuffer<TupleFormat>, [thread-1-id] = ThreadLocalBuffer<tuple<int32_t, std::string_view>>,
@@ -176,6 +288,27 @@ struct ThreadLocalBuffer {
         count += buffer->count;
     return count;   
     }
+
+    const TupleFormat& operator[](size_t index) const {
+    for (const auto& block : old_buffers) {
+        if (index < block->count) {
+            // Compute raw base address just after the Buffer header
+            uintptr_t raw_addr = reinterpret_cast<uintptr_t>(block.get()) + sizeof(Buffer<TupleFormat>);
+            
+            // Cast safely after alignment
+            auto* tuples = reinterpret_cast<const TupleFormat*>(raw_addr);
+
+            return tuples[index];
+        }
+        index -= block->count;
+    }
+    throw std::out_of_range("ThreadLocalBuffer::operator[] index out of bounds");
+}
+
+
+   
+   
+
 };
 
 
@@ -209,11 +342,85 @@ public:
         total += threadBuffer.getTupleCount();
     return total;
 }
+ size_t getBufferCount() const {
+    auto& nonConstLocals = const_cast<decltype(locals)&>(locals);
+    size_t count = 0;
+    for (auto it = nonConstLocals.begin(); it != nonConstLocals.end(); ++it) {
+        ++count;
+    }
+    return count;
+}
 
 
 };
 
 
+template <typename Key, typename Value, size_t Capacity>
+struct CustomHashTableChained {
+    struct Entry {
+        Key key;
+        Value value;
+    };
+
+    // Each bucket is a vector of Entry objects
+    static constexpr size_t NumBuckets = Capacity / 4; // Adjust to tune load factor
+    std::array<std::vector<Entry>, NumBuckets> buckets;
+    size_t entryCount = 0;
+
+    std::function<bool(const Key&, const Key&)> key_equal = std::equal_to<Key>{};
+
+    void insert(size_t hash, const Key& k, const Value& v) {
+        size_t bucketId = hash % NumBuckets;
+        auto& bucket = buckets[bucketId];
+
+        for (auto& entry : bucket) {
+            if (key_equal(entry.key, k)) {
+                entry.value = v; // overwrite
+                return;
+            }
+        }
+
+        if (entryCount >= Capacity)
+            return; // Trigger eviction externally
+
+        bucket.push_back(Entry{ k, v });
+        ++entryCount;
+    }
+
+    Value* find(size_t hash, const Key& k) {
+        size_t bucketId = hash % NumBuckets;
+        auto& bucket = buckets[bucketId];
+
+        for (auto& entry : bucket) {
+            if (key_equal(entry.key, k))
+                return &entry.value;
+        }
+
+        return nullptr;
+    }
+
+    bool isFull() const {
+        return entryCount >= Capacity;
+    }
+
+    template <typename EmitFn>
+    void evict_to(EmitFn emit_fn) {
+        for (auto& bucket : buckets) {
+            for (auto& entry : bucket) {
+                emit_fn(entry.key, entry.value);
+            }
+            bucket.clear();
+        }
+        entryCount = 0;
+    }
+
+    void clear() {
+        for (auto& bucket : buckets) {
+            bucket.clear();
+        }
+        entryCount = 0;
+    }
+};
 
 
 
@@ -221,8 +428,8 @@ public:
 
 // Fixed-size local hash table designed for L1 cache
 
-template <typename Key, typename Value, size_t Capacity = 1024>
-struct LocalHashTable {
+template <typename Key, typename Value, size_t Capacity >
+struct CustomHashTable {
     struct Entry {
         Key key;
         Value value;
@@ -232,11 +439,11 @@ struct LocalHashTable {
     std::array<Entry, Capacity> entries;
     size_t entryCount = 0;
 
-    std::function<size_t(const Key&)> hasher = std::hash<Key>{};
+    
     std::function<bool(const Key&, const Key&)> key_equal = std::equal_to<Key>{};
 
-    void insert(const Key& k, const Value& v) {
-        size_t pos = hasher(k) % Capacity;
+    void insert(size_t hash, const Key& k, const Value& v) {
+        size_t pos = hash % Capacity;
         for (size_t i = 0; i < Capacity; ++i) {
             size_t idx = (pos + i) % Capacity;
             Entry& e = entries[idx];
@@ -257,8 +464,8 @@ struct LocalHashTable {
         // Table full — must be evicted externally
     }
 
-    Value* find(const Key& k) {
-        size_t pos = hasher(k) % Capacity;
+    Value* find(size_t hash,const Key& k) {
+        size_t pos = hash % Capacity;
         for (size_t i = 0; i < Capacity; ++i) {
             size_t idx = (pos + i) % Capacity;
             Entry& e = entries[idx];
@@ -294,6 +501,396 @@ struct LocalHashTable {
     }
 };
 
+template <typename Key, typename Value>
+struct PartitionHashTableChained {
+    struct Entry {
+        Key key;
+        Value value;
+    };
+
+    std::vector<std::vector<Entry>> buckets;
+    size_t capacity;
+    size_t bucket_mask;
+
+    explicit PartitionHashTableChained(size_t capacity_)
+        : buckets(capacity_), capacity(capacity_), bucket_mask(capacity_ - 1)
+    {
+        assert((capacity_ & (capacity_ - 1)) == 0 && "Capacity must be power of 2!");
+    }
+
+    bool insert(size_t shift, size_t hash, const Key& key, const Value& value) {
+        size_t bucket = (hash >> shift) & bucket_mask;
+        auto& chain = buckets[bucket];
+
+        for (auto& e : chain) {
+            if (e.key == key) {
+                e.value = value;
+                return true;
+            }
+        }
+
+        chain.push_back({key, value});
+        return true;
+    }
+
+    Value* find(size_t shift, size_t hash, const Key& key) {
+        size_t bucket = (hash >> shift) & bucket_mask;
+        auto& chain = buckets[bucket];
+
+        for (auto& e : chain) {
+            if (e.key == key)
+                return &e.value;
+        }
+
+        return nullptr;
+    }
+
+    void clear() {
+        for (auto& chain : buckets)
+            chain.clear();
+    }
+
+    bool is_valid(size_t idx) const {
+        return !buckets[idx].empty();
+    }
+
+    const std::vector<Entry>& entry_at(size_t idx) const {
+        return buckets[idx];
+    }
+};
+
+template <typename Key, typename Value>
+struct PartitionHashTable {
+    struct Entry {
+        Key key;
+        Value value;
+        bool valid = false;
+    };
+
+    std::unique_ptr<Entry[]> entries;
+    size_t capacity;
+    size_t bucket_mask;
+
+    explicit PartitionHashTable(size_t capacity_)
+        : entries(std::make_unique<Entry[]>(capacity_)),
+          capacity(capacity_),
+          bucket_mask(capacity_ - 1)
+    {
+        assert((capacity_ & (capacity_ - 1)) == 0 && "Capacity must be power of 2!");
+    }
+
+    bool insert(size_t shift,size_t hash,const Key& key, const Value& value) {
+        
+        
+        size_t bucket = (hash >> shift) & bucket_mask;
+
+        for (size_t i = 0; i < capacity; ++i) {
+            size_t idx = (bucket + i) & bucket_mask;
+            auto& e = entries[idx];
+            if (!e.valid) {
+                e.key = key;
+                e.value = value;
+                e.valid = true;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    Value* find(size_t shift, size_t hash,const Key& key) {
+
+        size_t bucket = (hash >> shift) & bucket_mask;
+
+        for (size_t i = 0; i < capacity; ++i) {
+            size_t idx = (bucket + i) & bucket_mask;
+            auto& e = entries[idx];
+            if (e.valid && e.key == key) {
+                return &e.value;
+            }
+        }
+        return nullptr;
+    }
+
+    void clear() {
+        for (size_t i = 0; i < capacity; ++i)
+            entries[i].valid = false;
+    }
+
+    bool is_valid(size_t idx) const {
+        return entries[idx].valid;
+    }
+
+    const Entry& entry_at(size_t idx) const {
+    return entries[idx];
+}
+};
+
+template <typename Key, typename Value>
+struct CustomHLLHashTable {
+    struct Entry {
+        Key key;
+        Value value;
+        bool valid = false;
+    };
+
+    std::unique_ptr<Entry[]> entries;
+    size_t capacity;
+    size_t bucket_mask;
+    static constexpr size_t max_probe = 2048;
+
+    explicit CustomHLLHashTable(size_t capacity_)
+        : entries(std::make_unique<Entry[]>(capacity_)),
+          capacity(capacity_),
+          bucket_mask(capacity_ - 1)
+    {
+        assert((capacity_ & (capacity_ - 1)) == 0 && "Capacity must be power of 2!");
+    }
+
+    bool insert(size_t num_partitions, size_t local_bucket_size, size_t hash, const Key& key, const Value& value) {
+    size_t pid = hash & (num_partitions - 1);                  // Partition ID
+    size_t base = pid * local_bucket_size;                     // Partition start index
+    size_t local_bucket = (hash >> std::countr_zero(num_partitions)) & (local_bucket_size - 1); // Offset inside partition
+
+    for (size_t i = 0; i < local_bucket_size; ++i) {
+        size_t local_idx = (local_bucket + i) % local_bucket_size;
+        size_t idx = base + local_idx;
+        auto& e = entries[idx];
+        if (!e.valid || e.key == key) {
+            e.key = key;
+            e.value = value;
+            e.valid = true;
+            return true;
+        }
+    }
+    return false; // Partition full
+}
+
+    Value* find(size_t num_partitions, size_t local_bucket_size, size_t hash,const Key& key) {
+        size_t pid = hash & (num_partitions - 1);                  // Partition ID  682
+        size_t base = pid * local_bucket_size;                     // Partition start index 682 * 32 = 21,824  [21824, 21855]
+        size_t local_bucket = (hash >> std::countr_zero(num_partitions)) & (local_bucket_size - 1); // Offset inside partition  [0, 31]
+
+        for (size_t i = 0; i < local_bucket_size; ++i) {
+            size_t local_idx = (local_bucket + i) % local_bucket_size;
+            size_t idx = base + local_idx; // ensure probing stays inside the partition
+            auto& e = entries[idx];
+            if (e.valid && e.key == key) {
+                return &e.value;
+            }
+        }
+        return nullptr;
+    }
+
+
+
+    void clear() {
+        for (size_t i = 0; i < capacity; ++i)
+            entries[i].valid = false;
+    }
+
+    bool is_valid(size_t idx) const {
+        return entries[idx].valid;
+    }
+
+    Entry& entry_at(size_t idx) {
+        return entries[idx];
+    }
+};
+
+
+/*template <typename Key, typename Value>
+struct CustomHLLHashTable {
+    struct Entry {
+        Key key;
+        Value value;
+        std::atomic_thread_fence(std::memory_order_release);
+        e.valid.store(true, std::memory_order_relaxed);  // valid set last
+    };
+
+    std::unique_ptr<Entry[]> entries;
+    size_t capacity;
+    size_t bucket_mask;
+    static constexpr size_t max_probe = 2048;
+
+    explicit CustomHLLHashTable(size_t capacity_)
+        : entries(std::make_unique<Entry[]>(capacity_)),
+          capacity(capacity_),
+          bucket_mask(capacity_ - 1)
+    {
+        assert((capacity_ & (capacity_ - 1)) == 0 && "Capacity must be power of 2!");
+    }
+
+    bool insert(size_t num_partitions, size_t local_bucket_size, size_t hash, const Key& key, const Value& value) {
+    size_t pid = hash & (num_partitions - 1);                  // Partition ID
+    size_t base = pid * local_bucket_size;                     // Partition start index
+    size_t local_bucket = (hash >> std::countr_zero(num_partitions)) & (local_bucket_size - 1); // Offset inside partition
+
+    for (size_t i = 0; i < local_bucket_size; ++i) {
+        size_t local_idx = (local_bucket + i) % local_bucket_size;
+        size_t idx = base + local_idx;
+        auto& e = entries[idx];
+        if (!e.valid.load(std::memory_order_relaxed)) {
+                e.key = key;
+                e.value = value;
+                std::atomic_thread_fence(std::memory_order_release);
+                e.valid.store(true, std::memory_order_relaxed);
+                return true;
+            } else if (e.key == key) {
+                return true;  // Already inserted
+        }
+    }
+    return false; // Partition full
+}
+
+    Value* find(size_t num_partitions, size_t local_bucket_size, size_t hash,const Key& key) {
+        size_t pid = hash & (num_partitions - 1);                  // Partition ID  682
+        size_t base = pid * local_bucket_size;                     // Partition start index 682 * 32 = 21,824  [21824, 21855]
+        size_t local_bucket = (hash >> std::countr_zero(num_partitions)) & (local_bucket_size - 1); // Offset inside partition  [0, 31]
+
+        for (size_t i = 0; i < local_bucket_size; ++i) {
+            size_t local_idx = (local_bucket + i) % local_bucket_size;
+            size_t idx = base + local_idx; // ensure probing stays inside the partition
+            auto& e = entries[idx];
+            if (e.valid.load(std::memory_order_relaxed)) {
+                std::atomic_thread_fence(std::memory_order_acquire);
+                if (e.key == key) {
+                    return &e.value;
+                }
+            }
+        }
+        return nullptr;
+    }
+
+
+
+    void clear() {
+        for (size_t i = 0; i < capacity; ++i)
+            entries[i].valid = false;
+    }
+
+    bool is_valid(size_t idx) const {
+        return entries[idx].valid;
+    }
+
+    Entry& entry_at(size_t idx) {
+        return entries[idx];
+    }
+};
+
+template <typename Key, typename Value, size_t Capacity>
+struct CustomGlobalHashTable {
+    
+
+    struct Entry {
+        Key key;
+        Value value;
+        bool valid = false;
+    };
+
+    std::array<Entry, Capacity> entries;
+
+    static constexpr size_t bucket_mask = Capacity - 1; // For fast bitmasking
+    static constexpr size_t max_probe = 16;             // Max probing steps
+
+    // Insert using low 16 bits of the hash (i.e., hash & 0xFFFF)
+    bool insert(const Key& key, const Value& value) {
+        size_t hash = std::hash<Key>{}(key);
+        size_t bucket = hash & bucket_mask;
+
+        for (size_t i = 0; i < max_probe; ++i) {
+            size_t idx = (bucket + i) & bucket_mask;
+            auto& e = entries[idx];
+            if (!e.valid || e.key == key) {
+                e.key = key;
+                e.value = value;
+                e.valid = true;
+                return true;
+            }
+        }
+        return false; // region full or probing limit hit
+    }
+
+    // Find using same probing logic
+    Value* find(const Key& key) {
+        size_t hash = std::hash<Key>{}(key);
+        size_t bucket = hash & bucket_mask;
+
+        for (size_t i = 0; i < max_probe; ++i) {
+            size_t idx = (bucket + i) & bucket_mask;
+            auto& e = entries[idx];
+            if (e.valid && e.key == key) {
+                return &e.value;
+            }
+        }
+        return nullptr;
+    }
+
+    // Clear all entries
+    void clear() {
+        for (auto& e : entries)
+            e.valid = false;
+    }
+
+    // Access helpers
+    bool is_valid(size_t idx) const {
+        return entries[idx].valid;
+    }
+
+    Entry& entry_at(size_t index) {
+        return entries[index];
+    }
+};*/
+
+
+template <typename Key, typename Value, size_t Capacity>
+struct CustomHashTable1 {
+    struct Entry {
+        Key key;
+        Value value;
+        bool valid = false;
+    };
+
+    std::array<Entry, Capacity> entries;
+
+   // New: insert into a range with linear probing
+    bool insert_in_region(size_t start_idx, size_t region_size, const Key& key, const Value& value) {
+        for (size_t i = 0; i < region_size; ++i) {
+            size_t idx = start_idx + i;
+            auto& e = entries[idx];
+            if (!e.valid || e.key == key) {
+                e.key = key;
+                e.value = value;
+                e.valid = true;
+                return true;
+            }
+        }
+        return false; // No empty slot found
+    }
+
+    // New: find in a range with linear probing
+    Value* find_in_region(size_t start_idx, size_t region_size, const Key& key) {
+        for (size_t i = 0; i < region_size; ++i) {
+            size_t idx = start_idx + i;
+            auto& e = entries[idx];
+            if (e.valid && e.key == key)
+                return &e.value;
+        }
+        return nullptr;
+    }
+
+    bool is_valid(size_t idx) const {
+        return entries[idx].valid;
+    }
+
+    void clear() {
+        for (auto& e : entries)
+            e.valid = false;
+    }
+    Entry& entry_at(size_t index) {
+    return entries[index];
+    }
+};
+
 
 
 
@@ -301,7 +898,40 @@ struct LocalHashTable {
 // Each thread holds N partitions (N ThreadLocalBuffers)
 // After finalize(), each partition id can be accessed across all threads
 
-template <typename TupleFormat, size_t NumPartitions = 1024>
+template <typename TupleFormat, size_t NumPartitions>
+class ParallelPartitionBuffer_new {
+    using PartitionArray = std::array<std::unique_ptr<ThreadLocalBuffer<TupleFormat>>, NumPartitions>;
+
+    size_t allocSize;
+    size_t tupleSize;
+    enumerable_thread_specific<PartitionArray> partitionedLocals;
+
+public:
+    ParallelPartitionBuffer_new(size_t alloc_size = 64 * 1024, size_t tuple_size = sizeof(TupleFormat))
+        : allocSize(alloc_size), tupleSize(tuple_size),
+          partitionedLocals([=]() {
+              PartitionArray arr;
+              for (size_t i = 0; i < NumPartitions; ++i)
+                  arr[i] = std::make_unique<ThreadLocalBuffer<TupleFormat>>(alloc_size, tuple_size);
+              return arr;
+          }) {}
+
+    ThreadLocalBuffer<TupleFormat>& local(size_t partitionId) {
+        return *partitionedLocals.local()[partitionId];
+    }
+
+    void finalize() {
+        for (auto& arr : partitionedLocals)
+            for (auto& buf : arr)
+                buf->finalize();
+    }
+
+    auto begin() { return partitionedLocals.begin(); }
+    auto end()   { return partitionedLocals.end(); }
+};
+
+
+template <typename TupleFormat, size_t NumPartitions >
 class ParallelPartitionBuffer {
     using PartitionArray = std::vector<ThreadLocalBuffer<TupleFormat>>;
 
@@ -315,7 +945,7 @@ public:
         : allocSize(alloc_size), tupleSize(tuple_size),
           partitionedLocals([=]() {
               PartitionArray arr;
-              arr.reserve(NumPartitions); // optional, for performance
+              arr.reserve(NumPartitions); 
               for (size_t i = 0; i < NumPartitions; ++i)
                   arr.emplace_back(alloc_size, tuple_size); // Construct each with args
               return arr;
@@ -337,6 +967,38 @@ public:
     
 };
 
+template <typename TupleType>
+void parallel_for_threadbuffers(ParallelTupleBuffer<TupleType>& tupleBuffer,
+                                const std::function<void(const ThreadLocalBuffer<TupleType>&)>& cb) {
+    size_t totalBuffers = tupleBuffer.getBufferCount();
+    
+    //size_t threads = std::thread::hardware_concurrency();
+    //if (threads == 0) threads = 4;
+    size_t threads = 2; // For testing, use a fixed number of threads
+    std::vector<const ThreadLocalBuffer<TupleType>*> bufferPtrs;
+    for (auto& tlb : tupleBuffer)
+        bufferPtrs.push_back(&tlb);
+
+    // Limit number of threads to available buffers
+    size_t numWorkers = std::min(threads, bufferPtrs.size());
+
+    std::vector<std::thread> workers;
+
+    for (size_t t = 0; t < numWorkers; ++t) {
+        size_t begin = (t * totalBuffers) / numWorkers;
+        size_t end = ((t + 1) * totalBuffers) / numWorkers;
+        workers.emplace_back([=, &bufferPtrs]() {
+            for (size_t i = begin; i < end; ++i) {
+                cb(*bufferPtrs[i]);
+            }
+        });
+    }
+
+    for (auto& w : workers)
+        w.join();
+
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+}
 
 
 
@@ -344,6 +1006,64 @@ public:
 
 
 
+
+class HyperLogLog {
+    static constexpr uint8_t precision = 12; // 2^12 = 4096 registers
+    static constexpr size_t num_registers = 1 << precision;
+    std::array<uint8_t, num_registers> registers{};
+
+public:
+    void add(uint64_t hash) {
+        // Extract top `precision` bits for index
+        uint32_t index = hash >> (64 - precision);
+
+        // Use remaining bits for rank estimation
+        uint64_t remaining = hash << precision;
+
+        // Make sure we don't call clzll on 0
+        uint8_t rank = remaining ? leading_zeroes(remaining) + 1 : 1;
+
+        // Update register with maximum observed rank
+        registers[index] = std::max(registers[index], rank);
+    }
+
+    size_t estimate() const {
+        double alphaMM = 0.7213 / (1 + 1.079 / num_registers) * num_registers * num_registers;
+        double sum = 0.0;
+        for (uint8_t reg : registers) {
+            sum += 1.0 / (1ULL << reg);
+        }
+        double estimate = alphaMM / sum;
+
+        // Apply small-range correction if needed
+        size_t zeros = std::count(registers.begin(), registers.end(), 0);
+        if (estimate <= 2.5 * num_registers && zeros != 0) {
+            estimate = num_registers * std::log(static_cast<double>(num_registers) / zeros);
+        }
+
+        return static_cast<size_t>(estimate);
+    }
+
+    void merge(const HyperLogLog& other) {
+        for (size_t i = 0; i < num_registers; ++i) {
+            registers[i] = std::max(registers[i], other.registers[i]);
+        }
+    }
+
+private:
+    static uint8_t leading_zeroes(uint64_t x) {
+        return static_cast<uint8_t>(__builtin_clzll(x)); // x is never 0 here
+    }
+};
+
+uint64_t hll_hash(uint64_t x) {
+    x ^= x >> 33;
+    x *= 0xff51afd7ed558ccd;
+    x ^= x >> 33;
+    x *= 0xc4ceb9fe1a85ec53;
+    x ^= x >> 33;
+    return x;
+}
 
 
 
