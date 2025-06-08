@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <limits>
 #include <unordered_set>
+#include <chrono>
 
 namespace hpqp {
 
@@ -34,9 +35,11 @@ void parallel_for( BlockedRange range, const std::function<void(BlockedRange)>& 
     std::atomic<size_t> next(range.begin);
 
     std::vector<std::thread> workers;
+    
 
     for (size_t t = 0; t < threads; ++t) {
         workers.emplace_back([&, t]() {
+           
             while (true) {
                 size_t start = next.fetch_add(morsel_size);
                 if (start >= range.end) // completed
@@ -53,6 +56,75 @@ void parallel_for( BlockedRange range, const std::function<void(BlockedRange)>& 
 
     // Add this to make sure everything is visible globally:
     std::atomic_thread_fence(std::memory_order_seq_cst);
+}
+
+void parallel_for_debug( BlockedRange range, const std::function<void(BlockedRange)>& cb) {
+
+    size_t threads = std::thread::hardware_concurrency(); //number of hardware threads.
+    if (threads == 0) threads = 4; // fallback
+    //size_t threads=32;
+    size_t total = range.end - range.begin;
+     size_t morsel_size = std::max<size_t>(1, total / (threads * 3)); //  //  around 3 morsels per thread (so threads can steal)
+
+    std::atomic<size_t> next(range.begin);
+
+    std::vector<std::thread> workers;
+    std::mutex mu;
+
+    for (size_t t = 0; t < threads; ++t) {
+        
+        workers.emplace_back([&, tid = t]() {
+            int chunkCount = 0;
+            while (true) {
+                size_t start = next.fetch_add(morsel_size);
+                if (start >= range.end) // completed
+                    break;
+
+                size_t end = std::min(start + morsel_size, range.end);
+                chunkCount += morsel_size;
+                cb(BlockedRange{start, end});
+            }
+            std::lock_guard<std::mutex> lock(mu); // protect std::cout
+            std::cout << "Thread " << tid << " got " << chunkCount << " chunks.\n";
+            
+        });
+    }
+
+    for (auto& thread : workers)
+        thread.join();
+
+    // Add this to make sure everything is visible globally:
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+}
+
+void static_parallel_for(BlockedRange range, const std::function<void(BlockedRange)>& cb) {
+    size_t threads = std::thread::hardware_concurrency();
+    if (threads == 0) threads = 4;
+
+    size_t total = range.end - range.begin;
+    size_t chunk = (total + threads - 1) / threads; // ceil division
+
+    std::vector<std::thread> workers;
+    //std::mutex mu;
+
+    for (size_t t = 0; t < threads; ++t) {
+        //int chunkCount = 0;
+        size_t start = range.begin + t * chunk;
+        size_t end = std::min(start + chunk, range.end);
+        if (start >= end)
+            break; // No work for this thread
+
+        workers.emplace_back([=]() {
+            
+            cb(BlockedRange{start, end});
+        });
+
+       // std::lock_guard<std::mutex> lock(mu); // protect std::cout
+         //   std::cout << "Thread " << t << " got " << chunkCount << " chunks.\n";
+    }
+
+    for (auto& thread : workers)
+        thread.join();
 }
 
 
@@ -85,6 +157,9 @@ void parallel_for_partitions( BlockedRange range, const std::function<void(Block
     // Add this to make sure everything is visible globally:
     std::atomic_thread_fence(std::memory_order_seq_cst);
 }
+
+
+
 
 
 // for localbuffer t is : ThreadLocalBuffer<TupleFormat>, [thread-1-id] = ThreadLocalBuffer<tuple<int32_t, std::string_view>>,
