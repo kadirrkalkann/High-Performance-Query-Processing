@@ -832,6 +832,39 @@ struct CustomHashTable1 {
 // Each thread holds N partitions (N ThreadLocalBuffers)
 // After finalize(), each partition id can be accessed across all threads
 
+template <typename TupleFormat, size_t NumPartitions>
+class ParallelPartitionBuffer_new {
+    using PartitionArray = std::array<std::unique_ptr<ThreadLocalBuffer<TupleFormat>>, NumPartitions>;
+
+    size_t allocSize;
+    size_t tupleSize;
+    enumerable_thread_specific<PartitionArray> partitionedLocals;
+
+public:
+    ParallelPartitionBuffer_new(size_t alloc_size = 64 * 1024, size_t tuple_size = sizeof(TupleFormat))
+        : allocSize(alloc_size), tupleSize(tuple_size),
+          partitionedLocals([=]() {
+              PartitionArray arr;
+              for (size_t i = 0; i < NumPartitions; ++i)
+                  arr[i] = std::make_unique<ThreadLocalBuffer<TupleFormat>>(alloc_size, tuple_size);
+              return arr;
+          }) {}
+
+    ThreadLocalBuffer<TupleFormat>& local(size_t partitionId) {
+        return *partitionedLocals.local()[partitionId];
+    }
+
+    void finalize() {
+        for (auto& arr : partitionedLocals)
+            for (auto& buf : arr)
+                buf->finalize();
+    }
+
+    auto begin() { return partitionedLocals.begin(); }
+    auto end()   { return partitionedLocals.end(); }
+};
+
+
 template <typename TupleFormat, size_t NumPartitions >
 class ParallelPartitionBuffer {
     using PartitionArray = std::vector<ThreadLocalBuffer<TupleFormat>>;
