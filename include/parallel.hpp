@@ -355,6 +355,72 @@ public:
 };
 
 
+template <typename Key, typename Value, size_t Capacity>
+struct CustomHashTableChained {
+    struct Entry {
+        Key key;
+        Value value;
+    };
+
+    // Each bucket is a vector of Entry objects
+    static constexpr size_t NumBuckets = Capacity / 4; // Adjust to tune load factor
+    std::array<std::vector<Entry>, NumBuckets> buckets;
+    size_t entryCount = 0;
+
+    std::function<bool(const Key&, const Key&)> key_equal = std::equal_to<Key>{};
+
+    void insert(size_t hash, const Key& k, const Value& v) {
+        size_t bucketId = hash % NumBuckets;
+        auto& bucket = buckets[bucketId];
+
+        for (auto& entry : bucket) {
+            if (key_equal(entry.key, k)) {
+                entry.value = v; // overwrite
+                return;
+            }
+        }
+
+        if (entryCount >= Capacity)
+            return; // Trigger eviction externally
+
+        bucket.push_back(Entry{ k, v });
+        ++entryCount;
+    }
+
+    Value* find(size_t hash, const Key& k) {
+        size_t bucketId = hash % NumBuckets;
+        auto& bucket = buckets[bucketId];
+
+        for (auto& entry : bucket) {
+            if (key_equal(entry.key, k))
+                return &entry.value;
+        }
+
+        return nullptr;
+    }
+
+    bool isFull() const {
+        return entryCount >= Capacity;
+    }
+
+    template <typename EmitFn>
+    void evict_to(EmitFn emit_fn) {
+        for (auto& bucket : buckets) {
+            for (auto& entry : bucket) {
+                emit_fn(entry.key, entry.value);
+            }
+            bucket.clear();
+        }
+        entryCount = 0;
+    }
+
+    void clear() {
+        for (auto& bucket : buckets) {
+            bucket.clear();
+        }
+        entryCount = 0;
+    }
+};
 
 
 
