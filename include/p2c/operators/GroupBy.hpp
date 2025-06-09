@@ -244,6 +244,8 @@ struct GroupBy : public Operator {
     fmt::print("}});\n");
 
 
+       
+
      auto localHTEntryCount = genVar("localHTEntryCount");
     fmt::print("enumerable_thread_specific<size_t> {}([&]() {{\n",
            localHTEntryCount);
@@ -256,6 +258,16 @@ struct GroupBy : public Operator {
     fmt::print("    return 0;\n");
     fmt::print("}});\n");*/
 
+     auto globalunordered = genVar("globalunordered");
+    fmt::print("unordered_map<tuple<{}>, tuple<{}>> {};\n", formatTypes(groupKeyIUs.v),
+                   formatTypes(resultIUs()), globalunordered);
+
+
+              
+
+                   
+auto globalHTMutex = genVar("globalHTMutex");
+fmt::print("std::mutex {};\n",globalHTMutex );
 
     
 
@@ -274,6 +286,8 @@ struct GroupBy : public Operator {
     auto castable = genVar("castable");
 
     fmt::print("std::vector<std::atomic<{}*>> {}( {});\n", HashEntry, castable,capacity);
+
+
 
   
     /*auto start_time = genVar("start_time");
@@ -325,19 +339,7 @@ struct GroupBy : public Operator {
 
                         genBlock("for (const auto& [k, v] : localHT)", [&]() {
 
-                                 
-                        
-
-                        
-                        
-                       
-                        
-                        
-                        
-
-                        
-
-                        // Emit group keys
+                             // Emit group keys
                         for (unsigned i = 0; i < groupKeyIUs.v.size(); i++) {
                             IU* iu = groupKeyIUs.v[i];
                             provideIU(iu, fmt::format("get<{}>(k)", i));
@@ -354,58 +356,59 @@ struct GroupBy : public Operator {
                         for (unsigned i = 0; i < aggs.size(); i++) {
                             IU* iu = &aggs[i]->resultIU;
                             provideIU(iu, fmt::format("get<{}>(v)", i));
+
+
+
                         }
 
+                        
+                         fmt::print("std::lock_guard<std::mutex> guard({});\n",globalHTMutex );
 
-                         for (unsigned i = 0; i < groupKeyIUs.v.size(); i++) {
-                            IU* iu = groupKeyIUs.v[i];
-                            std::string type = tname(iu->type);  // e.g., "int64_t", "std::string_view", "char"
 
-                            if (type == "std::string_view") {
-                                fmt::print("std::string tmp{}(get<{}>(k));\n", i, i);
-                                fmt::print("auto h{} = murmur::murmurHash(tmp{}.data(), tmp{}.size());\n", i, i, i);
+                        fmt::print("auto it = {}.find(key);\n",globalunordered );
+
+                        genBlock(fmt::format(" if (it == {}.end())",globalunordered ), [&]() {
+
+                            std::vector<std::string> initValues;
+                        unsigned tupleOffset = groupKeyIUs.size();
+
+                        for (unsigned i = 0; i < aggs.size(); ++i) {
+                            auto& agg = aggs[i];
+                            if (agg->inputIU) {
+                                int fieldIndex = -1;
+                                for (size_t j = 0; j < inputIUs().v.size(); ++j) {
+                                    if (inputIUs().v[j] == agg->inputIU) {
+                                        fieldIndex = static_cast<int>(groupKeyIUs.size() + j);
+                                        break;
+                                    }
+                                }
+                                if (fieldIndex == -1)
+                                    throw std::runtime_error("Could not find aggregate IU in input tuple.");
+                                initValues.push_back(fmt::format("std::get<{}>(v)", fieldIndex));
                             } else {
-                                fmt::print("auto h{} = murmur::hash64bit(get<{}>(k));\n", i, i);
+                                initValues.push_back(agg->genInitValue());
                             }
                         }
-                        // Emit the combined hash using p2c::combineHashes
-                        std::vector<std::string> hashNames;
-                        for (unsigned i = 0; i < groupKeyIUs.v.size(); i++) {
-                            hashNames.push_back(fmt::format("h{}", i));
-                        }
-                        if (hashNames.empty()) {
-                            fmt::print("size_t hash = 0x517cc1b727220a95ul;\n");  // fallback constant seed
-                        } else {
-                            fmt::print("size_t hash = p2c::combineHashes({});\n", fmt::join(hashNames, ", "));
-                        }
 
-                       
-
-                        fmt::print("size_t bucket = hash   & ({} - 1);\n", capacity);
-                         auto next_entry1 = genVar("next_entry1");
-
-                        genBlock(fmt::format("while (true)"  ), [&]() {
-
-                fmt::print(" {}* head = {}[bucket].load(std::memory_order_acquire);\n", HashEntry, castable);
-
-                
+                         fmt::print("{}[key]= std::make_tuple({});\n",globalunordered, formatVarnames(resultIUs()));
 
 
-                genBlock(fmt::format("for ({}* entry = head; entry != nullptr; entry = entry->next.load(std::memory_order_relaxed))", HashEntry  ), [&]() {
 
 
-                                 genBlock(fmt::format("if (entry->key == key)"), [&]() {
 
-                                   
 
-                                    fmt::print("  std::lock_guard<std::mutex> guard(entry->lock);\n");
 
-                                  
+                            });
+
+                               genBlock("else", [&]() {
+                     fmt::print("auto& agg = it->second;\n");
+                   
+                     
                                     for (unsigned i = 0; i < aggs.size(); i++) {
                                         auto& agg = aggs[i];
 
                                         // lhs: target aggregate field inside aggRef.result
-                                        std::string oldVal = fmt::format("std::get<{}>(entry->result)", i);
+                                        std::string oldVal = fmt::format("std::get<{}>(agg)", i);
 
                                         // rhs: value from current->result
                                         std::string newVal = fmt::format("std::get<{}>(v)", i);
@@ -416,64 +419,20 @@ struct GroupBy : public Operator {
                                     }
 
 
-                                  
-
-
-                                    fmt::print("goto {};\n",next_entry1);
-
-
-                                    
-
-
-                                    
-                                    
 
                         
-                        });
-                                    
-
-                        
-                        });
-
-                         fmt::print("auto* current = new {} {{ std::tuple{{{}}},std::tuple{{{}}}, nullptr }};\n", HashEntry, formatVarnames(groupKeyIUs.v), formatVarnames(resultIUs()));
-                         fmt::print("current->next.store(head, std::memory_order_relaxed);\n");
-
-                       
-
-                 
-                    fmt::print("if ({}[bucket].compare_exchange_weak(\n",castable);
-                    fmt::print("    head, current,\n");
-                    fmt::print("    std::memory_order_release,\n");
-                    fmt::print("    std::memory_order_relaxed)) {{\n");
-                    fmt::print("    break; // successfully inserted\n");
-                    fmt::print("}} else {{\n");
-                    fmt::print("    delete current; // prevent memory leak before retrying\n");
-                    fmt::print("}}\n");
-
-                       
-                                                
-                        
-                        
-                       
-
                     
+                });
 
-                        
-                       
-                            });
-
-                        fmt::print("{} :;\n",next_entry1);
                         
                         });
-
                         fmt::print("localHT.clear();\n");   // Closing evict_to lambda
                         fmt::print("entryCount = 0;\n");  // Reset entry count
 
 
                     
-                    });
-
                     
+                      });
 
 
 
@@ -546,26 +505,14 @@ struct GroupBy : public Operator {
 
                     });
                  
-            });
+                    });
+          
 
 
 
             genBlock("for (const auto& [k, v] : localHT)", [&]() {
-                auto next_entry = genVar("next_entry");
 
-                                 
-                        
-
-                        
-                        
-                       
-                        
-                        
-                        
-
-                        
-
-                        // Emit group keys
+                             // Emit group keys
                         for (unsigned i = 0; i < groupKeyIUs.v.size(); i++) {
                             IU* iu = groupKeyIUs.v[i];
                             provideIU(iu, fmt::format("get<{}>(k)", i));
@@ -582,54 +529,59 @@ struct GroupBy : public Operator {
                         for (unsigned i = 0; i < aggs.size(); i++) {
                             IU* iu = &aggs[i]->resultIU;
                             provideIU(iu, fmt::format("get<{}>(v)", i));
+
+
+
                         }
 
+                         fmt::print("std::lock_guard<std::mutex> guard({});\n",globalHTMutex );
 
-                         for (unsigned i = 0; i < groupKeyIUs.v.size(); i++) {
-                            IU* iu = groupKeyIUs.v[i];
-                            std::string type = tname(iu->type);  // e.g., "int64_t", "std::string_view", "char"
 
-                            if (type == "std::string_view") {
-                                fmt::print("std::string tmp{}(get<{}>(k));\n", i, i);
-                                fmt::print("auto h{} = murmur::murmurHash(tmp{}.data(), tmp{}.size());\n", i, i, i);
+                        fmt::print("auto it = {}.find(key);\n",globalunordered );
+
+                       genBlock(fmt::format(" if (it == {}.end())",globalunordered ), [&]() {
+
+
+                            std::vector<std::string> initValues;
+                        unsigned tupleOffset = groupKeyIUs.size();
+
+                        for (unsigned i = 0; i < aggs.size(); ++i) {
+                            auto& agg = aggs[i];
+                            if (agg->inputIU) {
+                                int fieldIndex = -1;
+                                for (size_t j = 0; j < inputIUs().v.size(); ++j) {
+                                    if (inputIUs().v[j] == agg->inputIU) {
+                                        fieldIndex = static_cast<int>(groupKeyIUs.size() + j);
+                                        break;
+                                    }
+                                }
+                                if (fieldIndex == -1)
+                                    throw std::runtime_error("Could not find aggregate IU in input tuple.");
+                                initValues.push_back(fmt::format("std::get<{}>(v)", fieldIndex));
                             } else {
-                                fmt::print("auto h{} = murmur::hash64bit(get<{}>(k));\n", i, i);
+                                initValues.push_back(agg->genInitValue());
                             }
                         }
-                        // Emit the combined hash using p2c::combineHashes
-                        std::vector<std::string> hashNames;
-                        for (unsigned i = 0; i < groupKeyIUs.v.size(); i++) {
-                            hashNames.push_back(fmt::format("h{}", i));
-                        }
-                        if (hashNames.empty()) {
-                            fmt::print("size_t hash = 0x517cc1b727220a95ul;\n");  // fallback constant seed
-                        } else {
-                            fmt::print("size_t hash = p2c::combineHashes({});\n", fmt::join(hashNames, ", "));
-                        }
 
-                       
-
-                        fmt::print("size_t bucket = hash   & ({} - 1);\n", capacity);
-
-                        genBlock(fmt::format("while (true)"  ), [&]() {
-
-                fmt::print(" {}* head = {}[bucket].load(std::memory_order_acquire);\n", HashEntry, castable);
-
-                
+                        fmt::print("{}[key]= std::make_tuple({});\n",globalunordered,formatVarnames(resultIUs()));
 
 
-                genBlock(fmt::format("for ({}* entry = head; entry != nullptr; entry = entry->next.load(std::memory_order_relaxed))", HashEntry  ), [&]() {
 
 
-                                 genBlock(fmt::format("if (entry->key == key)"), [&]() {
-                                     fmt::print("  std::lock_guard<std::mutex> guard(entry->lock);\n");
 
-                                  
+
+
+                            });
+
+                             genBlock("else", [&]() {
+                     fmt::print("auto& agg = it->second;\n");
+                   
+                     
                                     for (unsigned i = 0; i < aggs.size(); i++) {
                                         auto& agg = aggs[i];
 
                                         // lhs: target aggregate field inside aggRef.result
-                                        std::string oldVal = fmt::format("std::get<{}>(entry->result)", i);
+                                        std::string oldVal = fmt::format("std::get<{}>(agg)", i);
 
                                         // rhs: value from current->result
                                         std::string newVal = fmt::format("std::get<{}>(v)", i);
@@ -639,58 +591,22 @@ struct GroupBy : public Operator {
                                         fmt::print("{} = {};\n", oldVal, updateExpr);
                                     }
 
-                                     
 
-
-                                    fmt::print("goto {};\n",next_entry);
-
-
-                                    
-
-
-                                    
-                                    
 
                         
-                        });
-                                    
-
-                        
-                        });
-
-                         fmt::print("auto* current = new {} {{ std::tuple{{{}}},std::tuple{{{}}}, nullptr }};\n", HashEntry, formatVarnames(groupKeyIUs.v), formatVarnames(resultIUs()));
-                         fmt::print("current->next.store(head, std::memory_order_relaxed);\n");
-
-                       
-
-                 
-                    fmt::print("if ({}[bucket].compare_exchange_weak(\n",castable);
-                    fmt::print("    head, current,\n");
-                    fmt::print("    std::memory_order_release,\n");
-                    fmt::print("    std::memory_order_relaxed)) {{\n");
-                    fmt::print("    break; // successfully inserted\n");
-                    fmt::print("}} else {{\n");
-                    fmt::print("    delete current; // prevent memory leak before retrying\n");
-                    fmt::print("}}\n");
-
-                       
-                                                
-                        
-                        
-                       
-
                     
-
-                        
-                       
-                            });
-
-                        fmt::print("{}:;\n", next_entry);
+                
                         
                         });
 
+                         });
                         fmt::print("localHT.clear();\n");   // Closing evict_to lambda
                         fmt::print("entryCount = 0;\n");  // Reset entry count
+
+
+                    
+                   
+                        
 
 
         });
@@ -698,51 +614,44 @@ struct GroupBy : public Operator {
         });
        
         // Finalize materialization
-        fmt::print("{}.finalize();\n", parallelpartitionbuffer);
+        
+                    // 1. Generate a unique variable name for the entries vector
+auto entriesVec = genVar("entriesVec");
+
+// 2. Materialize the hash table to a vector for parallel access
+fmt::print("std::vector<std::pair<decltype({0}.begin()->first), decltype({0}.begin()->second)>> {1}({0}.begin(), {0}.end());\n",
+           globalunordered, entriesVec);
+
+
+
 
 
        
+genBlock(fmt::format("parallel_for( BlockedRange{{0, {}.size()}}, [&](BlockedRange r)",  entriesVec), [&]() {
+    init();  // thread-local init block
 
+    auto iVar = genVar("i");
 
-    // 3. Parallel emit logic
-    genBlock(fmt::format("parallel_for(BlockedRange{{0,{}}}, [&](BlockedRange r)", capacity), [&]() {
-        init();  // thread-local init block
+    genBlock(fmt::format("for (size_t {} = r.begin; {} < r.end; ++{})", iVar, iVar, iVar), [&]() {
+        fmt::print("auto& [key, agg] = {}[{}];\n", entriesVec, iVar);
 
-        auto iVar = genVar("i");
+        // Emit group keys
+        for (unsigned i = 0; i < groupKeyIUs.v.size(); i++) {
+            IU* iu = groupKeyIUs.v[i];
+            provideIU(iu, fmt::format("get<{}>(key)", i));
+        }
 
-        genBlock(fmt::format("for (size_t {} = r.begin; {} < r.end; ++{})", iVar, iVar, iVar), [&]() {
-              fmt::print("auto* entry = {}[{}].load(std::memory_order_acquire);\n", castable, iVar);
+        // Emit aggregate values
+        for (unsigned i = 0; i < aggs.size(); i++) {
+            IU* iu = &aggs[i]->resultIU;
+            provideIU(iu, fmt::format("get<{}>(agg)", i));
+        }
 
-           genBlock(fmt::format("while (entry)"), [&]() {
-            
-           
-
-           
-        
-
-
-
-            // Emit group keys
-            for (unsigned i = 0; i < groupKeyIUs.v.size(); i++) {
-                IU* iu = groupKeyIUs.v[i];
-                provideIU(iu, fmt::format("get<{}>(entry->key)", i));
-            }
-
-            // Emit aggregate values
-            for (unsigned i = 0; i < aggs.size(); i++) {
-                IU* iu = &aggs[i]->resultIU;
-                provideIU(iu, fmt::format("get<{}>(entry->result)", i));
-            }
-            fmt::print("entry = entry->next.load(std::memory_order_relaxed);\n");
-
-            consume();
-
-            
-
- });
-        });
+        consume();
     });
-    fmt::print(");\n");  // End of parallel_for*/
+});
+fmt::print(");\n");  // End of parallel_for
+
 
 }
   
