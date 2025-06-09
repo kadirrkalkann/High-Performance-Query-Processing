@@ -150,9 +150,9 @@ inline void parallel_for_new(BlockedRange range, const std::function<void(Blocke
 
 void parallel_for( BlockedRange range, const std::function<void(BlockedRange)>& cb) {
 
-    size_t threads = std::thread::hardware_concurrency(); //number of hardware threads.
-    if (threads == 0) threads = 4; // fallback
-    //size_t threads=16;
+    //size_t threads = std::thread::hardware_concurrency(); //number of hardware threads.
+    //if (threads == 0) threads = 4; // fallback
+    size_t threads=16;
     size_t total = range.end - range.begin;
     size_t morsel_size = std::max<size_t>(1, total / (threads * 3)); //  //  around 3 morsels per thread (so threads can steal)
 
@@ -182,11 +182,12 @@ void parallel_for( BlockedRange range, const std::function<void(BlockedRange)>& 
     std::atomic_thread_fence(std::memory_order_seq_cst);
 }
 
+
 void parallel_for_phase_1( BlockedRange range, const std::function<void(BlockedRange)>& cb) {
 
-    size_t threads = std::thread::hardware_concurrency(); //number of hardware threads.
-    if (threads == 0) threads = 4; // fallback
-    //size_t threads=16;
+    //size_t threads = std::thread::hardware_concurrency(); //number of hardware threads.
+    //if (threads == 0) threads = 4; // fallback
+    size_t threads=16;
     size_t total = range.end - range.begin;
     size_t morsel_size = std::max<size_t>(1, total / (threads * 3)); //  //  around 3 morsels per thread (so threads can steal)
 
