@@ -184,9 +184,9 @@ void parallel_for( BlockedRange range, const std::function<void(BlockedRange)>& 
 
 void parallel_for_phase_1( BlockedRange range, const std::function<void(BlockedRange)>& cb) {
 
-    //size_t threads = std::thread::hardware_concurrency(); //number of hardware threads.
-    //if (threads == 0) threads = 4; // fallback
-    size_t threads=16;
+    size_t threads = std::thread::hardware_concurrency(); //number of hardware threads.
+    if (threads == 0) threads = 4; // fallback
+    //size_t threads=16;
     size_t total = range.end - range.begin;
     size_t morsel_size = std::max<size_t>(1, total / (threads * 3)); //  //  around 3 morsels per thread (so threads can steal)
 
@@ -1065,7 +1065,7 @@ class ParallelPartitionBuffer_new {
     enumerable_thread_specific<PartitionArray> partitionedLocals;
 
 public:
-    ParallelPartitionBuffer_new(size_t alloc_size = 64 * 1024, size_t tuple_size = sizeof(TupleFormat))
+    ParallelPartitionBuffer_new(size_t alloc_size = 64 * 4, size_t tuple_size = sizeof(TupleFormat))
         : allocSize(alloc_size), tupleSize(tuple_size),
           partitionedLocals([=]() {
               PartitionArray arr;
