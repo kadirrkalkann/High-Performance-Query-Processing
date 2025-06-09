@@ -17,18 +17,176 @@
 #include <unordered_set>
 #include <chrono>
 
+#include <thread>
+#include <vector>
+#include <deque>
+#include <mutex>
+#include <condition_variable>
+#include <functional>
+#include <atomic>
+#include <random>
+#include <optional>
+#include <algorithm>
+
+
 namespace hpqp {
 
+   
+
+
 struct BlockedRange {
-  size_t begin;  // inclusive
-  size_t end;    // exclusive
+    size_t begin, end;
 };
+
+class WorkStealingThreadPool {
+public:
+    WorkStealingThreadPool(size_t num_threads) : shutdown(false), num_threads(num_threads) {
+        task_queues.resize(num_threads);
+        for (size_t i = 0; i < num_threads; ++i) {
+            workers.emplace_back([this, i] { worker_loop(i); });
+        }
+    }
+
+    ~WorkStealingThreadPool() {
+        {
+            std::unique_lock lock(mutex);
+            shutdown = true;
+            cv.notify_all();
+        }
+        for (auto& t : workers) t.join();
+    }
+
+    void submit(size_t thread_id, std::function<void()> task) {
+        {
+            std::lock_guard lock(mutex);
+            task_queues[thread_id].emplace_back(std::move(task));
+        }
+        cv.notify_all();
+    }
+
+private:
+    void worker_loop(size_t id) {
+        std::mt19937 rng(id + 1);
+        while (true) {
+            std::function<void()> task;
+
+            {
+                std::unique_lock lock(mutex);
+
+                if (!task_queues[id].empty()) {
+                    task = std::move(task_queues[id].front());
+                    task_queues[id].pop_front();
+                } else {
+                    for (size_t offset = 1; offset < num_threads; ++offset) {
+                        size_t victim = (id + offset) % num_threads;
+                        if (!task_queues[victim].empty()) {
+                            task = std::move(task_queues[victim].back());
+                            task_queues[victim].pop_back();
+                            break;
+                        }
+                    }
+
+                    if (!task && !shutdown)
+                        cv.wait(lock);
+                }
+
+                if (shutdown && !task)
+                    return;
+            }
+
+            if (task)
+                task();
+        }
+    }
+
+    size_t num_threads;
+    std::atomic<bool> shutdown;
+    std::vector<std::deque<std::function<void()>>> task_queues;
+    std::vector<std::thread> workers;
+    std::mutex mutex;
+    std::condition_variable cv;
+};
+
+inline WorkStealingThreadPool& getGlobalThreadPool(size_t threads = std::thread::hardware_concurrency()) {
+    static WorkStealingThreadPool pool(threads);
+    return pool;
+}
+
+inline void parallel_for_new(BlockedRange range, const std::function<void(BlockedRange)>& cb, size_t threads = std::thread::hardware_concurrency()) {
+    size_t total = range.end - range.begin;
+    size_t morsel_size = std::max<size_t>(1, total / (threads * 3));
+
+    std::atomic<size_t> next(range.begin);
+    std::atomic<size_t> active(threads);
+
+    std::mutex wait_mtx;
+    std::condition_variable wait_cv;
+
+    WorkStealingThreadPool& pool = getGlobalThreadPool(threads);
+
+    for (size_t t = 0; t < threads; ++t) {
+        pool.submit(t, [&, t]() {
+            while (true) {
+                size_t start = next.fetch_add(morsel_size);
+                if (start >= range.end)
+                    break;
+
+                size_t end = std::min(start + morsel_size, range.end);
+                cb(BlockedRange{start, end});
+            }
+
+            if (active.fetch_sub(1) == 1) {
+                std::lock_guard<std::mutex> lock(wait_mtx);
+                wait_cv.notify_all();
+            }
+        });
+    }
+
+    std::unique_lock<std::mutex> lock(wait_mtx);
+    wait_cv.wait(lock, [&] { return active.load() == 0; });
+}
+
+
 
 void parallel_for( BlockedRange range, const std::function<void(BlockedRange)>& cb) {
 
     size_t threads = std::thread::hardware_concurrency(); //number of hardware threads.
     if (threads == 0) threads = 4; // fallback
-    //size_t threads=32;
+    //size_t threads=16;
+    size_t total = range.end - range.begin;
+    size_t morsel_size = std::max<size_t>(1, total / (threads * 3)); //  //  around 3 morsels per thread (so threads can steal)
+
+    std::atomic<size_t> next(range.begin);
+
+    std::vector<std::thread> workers;
+    
+
+    for (size_t t = 0; t < threads; ++t) {
+        workers.emplace_back([&, t]() {
+           
+            while (true) {
+                size_t start = next.fetch_add(morsel_size);
+                if (start >= range.end) // completed
+                    break;
+
+                size_t end = std::min(start + morsel_size, range.end);
+                cb(BlockedRange{start, end});
+            }
+        });
+    }
+
+    for (auto& thread : workers)
+        thread.join();
+
+    // Add this to make sure everything is visible globally:
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+}
+
+void parallel_for_phase_1( BlockedRange range, const std::function<void(BlockedRange)>& cb) {
+
+    //size_t threads = std::thread::hardware_concurrency(); //number of hardware threads.
+    //if (threads == 0) threads = 4; // fallback
+    size_t threads=16;
     size_t total = range.end - range.begin;
     size_t morsel_size = std::max<size_t>(1, total / (threads * 3)); //  //  around 3 morsels per thread (so threads can steal)
 
