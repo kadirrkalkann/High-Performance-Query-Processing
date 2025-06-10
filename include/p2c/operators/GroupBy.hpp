@@ -186,15 +186,7 @@ struct GroupBy : public Operator {
     fmt::print("  std::tuple<{}> key;\n", formatTypes(groupKeyIUs.v)); // key + payload
     fmt::print("  std::tuple<{}> result;\n", formatTypes(resultIUs())); // key + payload
     fmt::print("  std::atomic<{}*> next;\n", HashEntry);
-    fmt::print("}};\n");
-
-
-    auto EvictedEntry = genVar("EvictedEntry");
-     // Define HashEntry struct with atomic marker
-    fmt::print("struct {} {{\n", EvictedEntry);
-    fmt::print("  std::tuple<{}> key;\n", formatTypes(groupKeyIUs.v)); // key + payload
-    fmt::print("  std::tuple<{}> result;\n", formatTypes(resultIUs())); // key + payload
-
+    fmt::print("  std::mutex lock;\n");
     fmt::print("}};\n");
 
 
@@ -238,9 +230,9 @@ struct GroupBy : public Operator {
 
     
     auto threadLocalHLLs = genVar("threadLocalHLLs");
-    fmt::print(" enumerable_thread_specific<std::array<HyperLogLog, {}>> {}([&]() {{\n",
-           num_partitions, threadLocalHLLs);
-    fmt::print("    return std::array<HyperLogLog, {}>{{}};\n", num_partitions);
+    fmt::print(" enumerable_thread_specific<HyperLogLog> {}([&]() {{\n",
+            threadLocalHLLs);
+    fmt::print("    return HyperLogLog {{}};\n");
     fmt::print("}});\n");
 
 
@@ -255,16 +247,6 @@ struct GroupBy : public Operator {
     fmt::print("}});\n");
 
 
-    
-
-
-    auto evictionBuffer = genVar("evictionBuffer");
-    fmt::print("enumerable_thread_specific<std::vector<{}>> {}([&]() {{\n", EvictedEntry, evictionBuffer);
-    fmt::print("    return std::vector<{}>{{}};\n", EvictedEntry);
-    fmt::print("}});\n");
-
-
-
      auto localHTEntryCount = genVar("localHTEntryCount");
     fmt::print("enumerable_thread_specific<size_t> {}([&]() {{\n",
            localHTEntryCount);
@@ -276,6 +258,16 @@ struct GroupBy : public Operator {
            localHTEntryCount1);
     fmt::print("    return 0;\n");
     fmt::print("}});\n");*/
+
+
+    auto capacity = genVar("capacity");
+    fmt::print("size_t {} = (1 << 25);\n",capacity);
+        //fmt::print("std::cout << \"capacity = \" << {} <<  std::endl;\n", capacity);
+
+    auto castable = genVar("castable");
+
+    fmt::print("std::vector<std::atomic<{}*>> {}( {});\n", HashEntry, castable,capacity);
+
 
 
     
@@ -296,14 +288,12 @@ struct GroupBy : public Operator {
     
     //fmt::print("std::cout << \"bufcount = \" << buf.getTupleCount() <<  std::endl;\n");
 
-    genBlock(fmt::format("parallel_for_phase_1(BlockedRange{{0, buf.getTupleCount()}}, [&](BlockedRange r)"), [&]() {
+    genBlock(fmt::format("parallel_for(BlockedRange{{0, buf.getTupleCount()}}, [&](BlockedRange r)"), [&]() {
 
             
             
             fmt::print("auto& localHT = {}.local();\n", varname);
             fmt::print("auto& entryCount = {}.local();\n", localHTEntryCount);
-
-            fmt::print("auto& localevictionBuffer = {}.local();\n", evictionBuffer);
             
 
 
@@ -322,6 +312,30 @@ struct GroupBy : public Operator {
                         keyElems.push_back(fmt::format("std::get<{}>(input)", i));
                     fmt::print("auto key = std::make_tuple({});\n", fmt::join(keyElems, ", "));
 
+                    for (unsigned i = 0; i < groupKeyIUs.v.size(); i++) {
+                            IU* iu = groupKeyIUs.v[i];
+                            std::string type = tname(iu->type);  // e.g., "int64_t", "std::string_view", "char"
+
+                            if (type == "std::string_view") {
+                                fmt::print("std::string tmp{}(get<{}>(input));\n", i, i);
+                                fmt::print("auto h{} = murmur::murmurHash(tmp{}.data(), tmp{}.size());\n", i, i, i);
+                            } else {
+                                fmt::print("auto h{} = murmur::hash64bit(get<{}>(input));\n", i, i);
+                            }
+                        }
+                        // Emit the combined hash using p2c::combineHashes
+                        std::vector<std::string> hashNames;
+                        for (unsigned i = 0; i < groupKeyIUs.v.size(); i++) {
+                            hashNames.push_back(fmt::format("h{}", i));
+                        }
+                        if (hashNames.empty()) {
+                            fmt::print("size_t hash = 0x517cc1b727220a95ul;\n");  // fallback constant seed
+                        } else {
+                            fmt::print("size_t hash = p2c::combineHashes({});\n", fmt::join(hashNames, ", "));
+                        }
+
+                         fmt::print("localHLLs.add(hash);\n");
+
 
                 
                     fmt::print("auto it = localHT.find(key);\n" );
@@ -331,8 +345,58 @@ struct GroupBy : public Operator {
                     
                     
                     genBlock(fmt::format("if (entryCount >= {})", localHTCapacity), [&]() {
+                        // Get current HLL estimate
+                        fmt::print("size_t current_estimate = localHLLs.estimate();\n");
+                        fmt::print("size_t threshold = {} * 0.8; // 80%% of capacity\n", localHTCapacity);
+                        
+                        // Dynamic eviction based on HLL estimate
+                        genBlock("if (current_estimate < threshold)", [&]() {
+                         
+                            // If estimate is low, evict to partitions
+                            genBlock("for (const auto& [k, v] : localHT)", [&]() {
 
-                        genBlock("for (const auto& [k, v] : localHT)", [&]() {
+                                   // Emit group keys
+                        for (unsigned i = 0; i < groupKeyIUs.v.size(); i++) {
+                            IU* iu = groupKeyIUs.v[i];
+                            provideIU(iu, fmt::format("get<{}>(k)", i));
+                        }
+                        // Emit aggregate values
+                        for (unsigned i = 0; i < aggs.size(); i++) {
+                            IU* iu = &aggs[i]->resultIU;
+                            provideIU(iu, fmt::format("get<{}>(v)", i));
+                        }
+                                // Calculate hash for partitioning
+                                for (unsigned i = 0; i < groupKeyIUs.v.size(); i++) {
+                                    IU* iu = groupKeyIUs.v[i];
+                                    std::string type = tname(iu->type);
+                                    if (type == "std::string_view") {
+                                        fmt::print("std::string tmp{}(get<{}>(k));\n", i, i);
+                                        fmt::print("auto h{} = murmur::murmurHash(tmp{}.data(), tmp{}.size());\n", i, i, i);
+                                    } else {
+                                        fmt::print("auto h{} = murmur::hash64bit(get<{}>(k));\n", i, i);
+                                    }
+                                }
+                                
+                                std::vector<std::string> hashNames;
+                                for (unsigned i = 0; i < groupKeyIUs.v.size(); i++) {
+                                    hashNames.push_back(fmt::format("h{}", i));
+                                }
+                                if (hashNames.empty()) {
+                                    fmt::print("size_t hash = 0x517cc1b727220a95ul;\n");
+                                } else {
+                                    fmt::print("size_t hash = p2c::combineHashes({});\n", fmt::join(hashNames, ", "));
+                                }
+                                
+                                fmt::print("size_t partitionId = hash & ({}-1);\n", num_partitions);
+                                fmt::print("auto& buf = {}.local(partitionId);\n", parallelpartitionbuffer);
+                                fmt::print("auto* raw = buf.storeTuple();\n");
+                                fmt::print("new (raw) {} {{ std::tuple{{{}}},std::tuple{{{}}}, nullptr }};\n", 
+                                          HashEntry, formatVarnames(groupKeyIUs.v), formatVarnames(resultIUs()));
+                            });
+                        });
+                        genBlock("else", [&]() {
+                            // If estimate is high, evict directly to global table with proper aggregation
+                            genBlock("for (const auto& [k, v] : localHT)", [&]() {
 
                                  
                         
@@ -352,23 +416,18 @@ struct GroupBy : public Operator {
                             provideIU(iu, fmt::format("get<{}>(k)", i));
                         }
 
+                        std::vector<std::string> keyElems;
+                        for (size_t i = 0; i < groupKeyIUs.v.size(); ++i)
+                            keyElems.push_back(fmt::format("std::get<{}>(k)", i));
+                        fmt::print("auto key = std::make_tuple({});\n", fmt::join(keyElems, ", "));
+
+
+
                         // Emit aggregate values
                         for (unsigned i = 0; i < aggs.size(); i++) {
                             IU* iu = &aggs[i]->resultIU;
                             provideIU(iu, fmt::format("get<{}>(v)", i));
                         }
-
-                         fmt::print(" {} entry {{ std::tuple{{{}}},std::tuple{{{}}}}};\n", EvictedEntry, formatVarnames(groupKeyIUs.v), formatVarnames(resultIUs()));
-
-                         
-
-                         fmt::print("localevictionBuffer.emplace_back(std::move(entry));\n");
-
-                         genBlock(fmt::format("if (localevictionBuffer.size() >= 1024)"), [&]() {
-
-                            genBlock(fmt::format("for (const auto& evicted : localevictionBuffer)"), [&]() {
-
-
 
 
                          for (unsigned i = 0; i < groupKeyIUs.v.size(); i++) {
@@ -376,10 +435,10 @@ struct GroupBy : public Operator {
                             std::string type = tname(iu->type);  // e.g., "int64_t", "std::string_view", "char"
 
                             if (type == "std::string_view") {
-                                fmt::print("std::string tmp{}(get<{}>(evicted.key));\n", i, i);
+                                fmt::print("std::string tmp{}(get<{}>(k));\n", i, i);
                                 fmt::print("auto h{} = murmur::murmurHash(tmp{}.data(), tmp{}.size());\n", i, i, i);
                             } else {
-                                fmt::print("auto h{} = murmur::hash64bit(get<{}>(evicted.key));\n", i, i);
+                                fmt::print("auto h{} = murmur::hash64bit(get<{}>(k));\n", i, i);
                             }
                         }
                         // Emit the combined hash using p2c::combineHashes
@@ -394,58 +453,96 @@ struct GroupBy : public Operator {
                         }
 
                        
-                                                
+
+                        fmt::print("size_t bucket = hash   & ({} - 1);\n", capacity);
+                         auto next_entry1 = genVar("next_entry1");
+
+                        genBlock(fmt::format("while (true)"  ), [&]() {
+
+                fmt::print(" {}* head = {}[bucket].load(std::memory_order_acquire);\n", HashEntry, castable);
+
+                
+
+
+                genBlock(fmt::format("for ({}* entry = head; entry != nullptr; entry = entry->next.load(std::memory_order_relaxed))", HashEntry  ), [&]() {
+
+
+                                 genBlock(fmt::format("if (entry->key == key)"), [&]() {
+
+                                   
+
+                                    fmt::print("  std::lock_guard<std::mutex> guard(entry->lock);\n");
+
+                                  
+                                    for (unsigned i = 0; i < aggs.size(); i++) {
+                                        auto& agg = aggs[i];
+
+                                        // lhs: target aggregate field inside aggRef.result
+                                        std::string oldVal = fmt::format("std::get<{}>(entry->result)", i);
+
+                                        // rhs: value from current->result
+                                        std::string newVal = fmt::format("std::get<{}>(v)", i);
+
+                                        std::string updateExpr = agg->genUpdate(oldVal, newVal);
+
+                                        fmt::print("{} = {};\n", oldVal, updateExpr);
+                                    }
+
+
+                                  
+
+
+                                    fmt::print("goto {};\n",next_entry1);
+
+
+                                    
+
+
+                                    
+                                    
+
                         
-                        
-                        fmt::print("size_t partitionId = hash & ({}-1); // q02 and q03 always put into partition0 ( with top bits ) so get low 8 bits for partitioning\n", num_partitions);
-                        //fmt::print("uint64_t randomized1 = hll_hash(hash);\n");
-                        
-                        fmt::print("localHLLs[partitionId].add(hash);\n");
-                        //fmt::print("{}[partitionId].insert(k);\n", unordered_set);
-                        fmt::print("auto& buf = {}.local(partitionId);\n", parallelpartitionbuffer);
+                        });
+                                    
 
-                      
-
-                        fmt::print("auto* raw = buf.storeTuple();\n");
-
-                        // Placement new → construct tuple in-place (safe + correct!)
-                       fmt::print("new (raw) {} {{\n", HashEntry);
-
-                       fmt::print(" evicted.key, evicted.result, nullptr\n");
-
-                       fmt::print("}};\n");
-
-
-    
-
-                     
-
-
-                    
-
-                        
-                       });
-
-                        // Closing evict_to lambda
-                        fmt::print("entryCount = 0;\n");  // Reset entry count
-                        fmt::print(" localevictionBuffer.clear();\n");
-
-                            
-                        
                         
                         });
 
+                         fmt::print("auto* current = new {} {{ std::tuple{{{}}},std::tuple{{{}}}, nullptr }};\n", HashEntry, formatVarnames(groupKeyIUs.v), formatVarnames(resultIUs()));
+                         fmt::print("current->next.store(head, std::memory_order_relaxed);\n");
+
                        
 
+                 
+                    fmt::print("if ({}[bucket].compare_exchange_weak(\n",castable);
+                    fmt::print("    head, current,\n");
+                    fmt::print("    std::memory_order_release,\n");
+                    fmt::print("    std::memory_order_relaxed)) {{\n");
+                    fmt::print("    break; // successfully inserted\n");
+                    fmt::print("}} else {{\n");
+                    fmt::print("    delete current; // prevent memory leak before retrying\n");
+                    fmt::print("}}\n");
+
+                       
+                                                
+                        
                         
                        
 
-                          });
-
-                           fmt::print("localHT.clear();\n");  
-
-
                     
+
+                        
+                       
+                            });
+
+                        fmt::print("{} :;\n",next_entry1);
+                        
+                        });
+
+                        });
+                        
+                        fmt::print("localHT.clear();\n");
+                        fmt::print("entryCount = 0;\n");
                     });
 
                     
@@ -525,9 +622,31 @@ struct GroupBy : public Operator {
 
 
 
-              genBlock(fmt::format("for (const auto& evicted : localevictionBuffer)"), [&]() {
+            genBlock("for (const auto& [k, v] : localHT)", [&]() {
 
+                                 
+                        
 
+                        
+                        
+                       
+                        
+                        
+                        
+
+                        
+
+                        // Emit group keys
+                        for (unsigned i = 0; i < groupKeyIUs.v.size(); i++) {
+                            IU* iu = groupKeyIUs.v[i];
+                            provideIU(iu, fmt::format("get<{}>(k)", i));
+                        }
+
+                        // Emit aggregate values
+                        for (unsigned i = 0; i < aggs.size(); i++) {
+                            IU* iu = &aggs[i]->resultIU;
+                            provideIU(iu, fmt::format("get<{}>(v)", i));
+                        }
 
 
                          for (unsigned i = 0; i < groupKeyIUs.v.size(); i++) {
@@ -535,10 +654,10 @@ struct GroupBy : public Operator {
                             std::string type = tname(iu->type);  // e.g., "int64_t", "std::string_view", "char"
 
                             if (type == "std::string_view") {
-                                fmt::print("std::string tmp{}(get<{}>(evicted.key));\n", i, i);
+                                fmt::print("std::string tmp{}(get<{}>(k));\n", i, i);
                                 fmt::print("auto h{} = murmur::murmurHash(tmp{}.data(), tmp{}.size());\n", i, i, i);
                             } else {
-                                fmt::print("auto h{} = murmur::hash64bit(get<{}>(evicted.key));\n", i, i);
+                                fmt::print("auto h{} = murmur::hash64bit(get<{}>(k));\n", i, i);
                             }
                         }
                         // Emit the combined hash using p2c::combineHashes
@@ -559,7 +678,7 @@ struct GroupBy : public Operator {
                         fmt::print("size_t partitionId = hash & ({}-1); // q02 and q03 always put into partition0 ( with top bits ) so get low 8 bits for partitioning\n", num_partitions);
                         //fmt::print("uint64_t randomized1 = hll_hash(hash);\n");
                         
-                        fmt::print("localHLLs[partitionId].add(hash);\n");
+                       
                         //fmt::print("{}[partitionId].insert(k);\n", unordered_set);
                         fmt::print("auto& buf = {}.local(partitionId);\n", parallelpartitionbuffer);
 
@@ -568,26 +687,21 @@ struct GroupBy : public Operator {
                         fmt::print("auto* raw = buf.storeTuple();\n");
 
                         // Placement new → construct tuple in-place (safe + correct!)
-                       fmt::print("new (raw) {} {{\n", HashEntry);
-
-                       fmt::print(" evicted.key, evicted.result, nullptr\n");
-
-                       fmt::print("}};\n");
-
-
-    
-
-                     
+                        fmt::print("new (raw) {} {{ std::tuple{{{}}},std::tuple{{{}}}, nullptr }};\n", HashEntry, formatVarnames(groupKeyIUs.v), formatVarnames(resultIUs()));
 
 
                     
 
                         
-                       });
+                       
 
-                        // Closing evict_to lambda
+
+                        
+                        
+                        });
+
+                        fmt::print("localHT.clear();\n");   // Closing evict_to lambda
                         fmt::print("entryCount = 0;\n");  // Reset entry count
-                        fmt::print(" localevictionBuffer.clear();\n");
 
 
         });
@@ -616,59 +730,30 @@ struct GroupBy : public Operator {
 
 
                     auto mergedHLLs = genVar("mergedHLLs");
-                    fmt::print(" std::vector<HyperLogLog> {}({});\n",mergedHLLs,num_partitions);
+                    fmt::print(" std::vector<HyperLogLog> {}({});\n", mergedHLLs, num_partitions);
 
                     auto estimated_cardinality = genVar("estimated_cardinality");
-                    //fmt::print(" size_t {} = 0;\n",estimated_cardinality);
 
-                    genBlock(fmt::format("for (const auto& localHLLs : {})", threadLocalHLLs), [&]() {
-
-                            genBlock(fmt::format("for (size_t pid = 0; pid < {}; ++pid)", num_partitions), [&]() {
-
-
-                                    fmt::print(" {}[pid].merge(localHLLs[pid]);\n",mergedHLLs,num_partitions);
-                        
-                        });
-
-
-                       
+                    // Merge all local HLLs into a single HLL
+                    auto mergedHLL = genVar("mergedHLL");
+                    fmt::print("HyperLogLog {};\n",mergedHLL);
+                    genBlock(fmt::format("for (const auto& localHLL : {})", threadLocalHLLs), [&]() {
+                        fmt::print("{}.merge(localHLL);\n",mergedHLL);
                     });
+
+                    // Calculate total table size from merged HLL
+                    auto total_table_size = genVar("total_table_size");
+                    fmt::print("size_t {} = std::bit_ceil({}.estimate());\n",total_table_size,mergedHLL);
 
                    
 
 
-                    auto estimated_cardinalities = genVar("estimated_cardinalities");
-                    fmt::print(" std::vector<size_t> {}({});\n",estimated_cardinalities,num_partitions);
+                   
+
 
                     
 
                     
-
-                            genBlock(fmt::format("for (size_t pid = 0; pid < {}; ++pid)", num_partitions), [&]() {
-
-
-                                    fmt::print(" {}[pid] = std::bit_ceil({}[pid].estimate());\n",estimated_cardinalities,mergedHLLs);
-                                    
-
-                        
-                        });
-
-
-                        auto total_table_size = genVar("total_table_size");
-                         fmt::print("size_t {} = 0;\n",total_table_size);
-                        genBlock(fmt::format("for (size_t pid = 0; pid < {}; ++pid)", num_partitions), [&]() {
-
-                            //fmt::print("std::cout << \"estimated_cardinality = \" << {}[pid] << \" pid = \" << pid  <<  std::endl;\n", estimated_cardinalities);
-
-                                  
-                               
-
-
-                                    fmt::print("{} += {}[pid];\n",total_table_size,estimated_cardinalities);
-                                    
-
-                        
-                        });
 
 
                        
@@ -706,8 +791,9 @@ struct GroupBy : public Operator {
             
             
             
-            auto capacity = genVar("capacity");
-            fmt::print("size_t {} = {};\n",capacity,total_table_size);
+            auto capacity1 = genVar("capacity1");
+            fmt::print("size_t {} = {};\n", capacity1, total_table_size);
+            fmt::print("std::cout << \"capacity = \" << {} << std::endl;\n", capacity1);
            
                     
 
@@ -729,9 +815,9 @@ struct GroupBy : public Operator {
 
             
 
-            auto castable = genVar("castable");
+            auto castable1 = genVar("castable1");
 
-             fmt::print("std::vector<std::atomic<{}*>> {}( {});\n", HashEntry, castable, capacity);
+             fmt::print("std::vector<std::atomic<{}*>> {}( {});\n", HashEntry, castable1, capacity1);
 
 
 
