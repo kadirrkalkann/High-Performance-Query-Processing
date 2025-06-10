@@ -268,6 +268,11 @@ struct GroupBy : public Operator {
 
     fmt::print("std::vector<std::atomic<{}*>> {}( {});\n", HashEntry, castable,capacity);
 
+    auto big_cardinality = genVar("big_cardinality");
+    fmt::print("bool {} = false;\n",big_cardinality);
+
+    
+
 
 
     
@@ -341,16 +346,25 @@ struct GroupBy : public Operator {
                     fmt::print("auto it = localHT.find(key);\n" );
 
                     genBlock(" if (it == localHT.end())", [&]() {
-                    
+
                     
                     
                     genBlock(fmt::format("if (entryCount >= {})", localHTCapacity), [&]() {
                         // Get current HLL estimate
                         fmt::print("size_t current_estimate = localHLLs.estimate();\n");
                         fmt::print("size_t threshold = {} * 0.8; // 80%% of capacity\n", localHTCapacity);
+
+                        //fmt::print("std::cout << \"current_estimate = \" <<  current_estimate <<  std::endl;\n");
+
+                        genBlock(fmt::format("if (current_estimate > threshold)"), [&]() {
+                        fmt::print("{} = true;\n", big_cardinality);
+                         });
+
+                        
                         
                         // Dynamic eviction based on HLL estimate
-                        genBlock("if (current_estimate < threshold)", [&]() {
+                        genBlock(fmt::format("if (!{})", big_cardinality), [&]() {
+                            fmt::print("std::cout << \"yessss = \" <<  std::endl;\n");
                          
                             // If estimate is low, evict to partitions
                             genBlock("for (const auto& [k, v] : localHT)", [&]() {
@@ -622,7 +636,60 @@ struct GroupBy : public Operator {
 
 
 
-            genBlock("for (const auto& [k, v] : localHT)", [&]() {
+                       
+
+                        //fmt::print("std::cout << \"current_estimate = \" <<  current_estimate <<  std::endl;\n");
+                        //fmt::print("std::cout << \"threshold = \" <<  threshold <<  std::endl;\n");
+                        
+                        // Dynamic eviction based on HLL estimate
+                        genBlock(fmt::format("if (!{})", big_cardinality), [&]() {
+                            
+                         
+                            // If estimate is low, evict to partitions
+                            genBlock("for (const auto& [k, v] : localHT)", [&]() {
+
+                                   // Emit group keys
+                        for (unsigned i = 0; i < groupKeyIUs.v.size(); i++) {
+                            IU* iu = groupKeyIUs.v[i];
+                            provideIU(iu, fmt::format("get<{}>(k)", i));
+                        }
+                        // Emit aggregate values
+                        for (unsigned i = 0; i < aggs.size(); i++) {
+                            IU* iu = &aggs[i]->resultIU;
+                            provideIU(iu, fmt::format("get<{}>(v)", i));
+                        }
+                                // Calculate hash for partitioning
+                                for (unsigned i = 0; i < groupKeyIUs.v.size(); i++) {
+                                    IU* iu = groupKeyIUs.v[i];
+                                    std::string type = tname(iu->type);
+                                    if (type == "std::string_view") {
+                                        fmt::print("std::string tmp{}(get<{}>(k));\n", i, i);
+                                        fmt::print("auto h{} = murmur::murmurHash(tmp{}.data(), tmp{}.size());\n", i, i, i);
+                                    } else {
+                                        fmt::print("auto h{} = murmur::hash64bit(get<{}>(k));\n", i, i);
+                                    }
+                                }
+                                
+                                std::vector<std::string> hashNames;
+                                for (unsigned i = 0; i < groupKeyIUs.v.size(); i++) {
+                                    hashNames.push_back(fmt::format("h{}", i));
+                                }
+                                if (hashNames.empty()) {
+                                    fmt::print("size_t hash = 0x517cc1b727220a95ul;\n");
+                                } else {
+                                    fmt::print("size_t hash = p2c::combineHashes({});\n", fmt::join(hashNames, ", "));
+                                }
+                                
+                                fmt::print("size_t partitionId = hash & ({}-1);\n", num_partitions);
+                                fmt::print("auto& buf = {}.local(partitionId);\n", parallelpartitionbuffer);
+                                fmt::print("auto* raw = buf.storeTuple();\n");
+                                fmt::print("new (raw) {} {{ std::tuple{{{}}},std::tuple{{{}}}, nullptr }};\n", 
+                                          HashEntry, formatVarnames(groupKeyIUs.v), formatVarnames(resultIUs()));
+                            });
+                        });
+                        genBlock("else", [&]() {
+                            // If estimate is high, evict directly to global table with proper aggregation
+                            genBlock("for (const auto& [k, v] : localHT)", [&]() {
 
                                  
                         
@@ -641,6 +708,13 @@ struct GroupBy : public Operator {
                             IU* iu = groupKeyIUs.v[i];
                             provideIU(iu, fmt::format("get<{}>(k)", i));
                         }
+
+                        std::vector<std::string> keyElems;
+                        for (size_t i = 0; i < groupKeyIUs.v.size(); ++i)
+                            keyElems.push_back(fmt::format("std::get<{}>(k)", i));
+                        fmt::print("auto key = std::make_tuple({});\n", fmt::join(keyElems, ", "));
+
+
 
                         // Emit aggregate values
                         for (unsigned i = 0; i < aggs.size(); i++) {
@@ -672,36 +746,96 @@ struct GroupBy : public Operator {
                         }
 
                        
+
+                        fmt::print("size_t bucket = hash   & ({} - 1);\n", capacity);
+                         auto next_entry1 = genVar("next_entry1");
+
+                        genBlock(fmt::format("while (true)"  ), [&]() {
+
+                fmt::print(" {}* head = {}[bucket].load(std::memory_order_acquire);\n", HashEntry, castable);
+
+                
+
+
+                genBlock(fmt::format("for ({}* entry = head; entry != nullptr; entry = entry->next.load(std::memory_order_relaxed))", HashEntry  ), [&]() {
+
+
+                                 genBlock(fmt::format("if (entry->key == key)"), [&]() {
+
+                                   
+
+                                    fmt::print("  std::lock_guard<std::mutex> guard(entry->lock);\n");
+
+                                  
+                                    for (unsigned i = 0; i < aggs.size(); i++) {
+                                        auto& agg = aggs[i];
+
+                                        // lhs: target aggregate field inside aggRef.result
+                                        std::string oldVal = fmt::format("std::get<{}>(entry->result)", i);
+
+                                        // rhs: value from current->result
+                                        std::string newVal = fmt::format("std::get<{}>(v)", i);
+
+                                        std::string updateExpr = agg->genUpdate(oldVal, newVal);
+
+                                        fmt::print("{} = {};\n", oldVal, updateExpr);
+                                    }
+
+
+                                  
+
+
+                                    fmt::print("goto {};\n",next_entry1);
+
+
+                                    
+
+
+                                    
+                                    
+
+                        
+                        });
+                                    
+
+                        
+                        });
+
+                         fmt::print("auto* current = new {} {{ std::tuple{{{}}},std::tuple{{{}}}, nullptr }};\n", HashEntry, formatVarnames(groupKeyIUs.v), formatVarnames(resultIUs()));
+                         fmt::print("current->next.store(head, std::memory_order_relaxed);\n");
+
+                       
+
+                 
+                    fmt::print("if ({}[bucket].compare_exchange_weak(\n",castable);
+                    fmt::print("    head, current,\n");
+                    fmt::print("    std::memory_order_release,\n");
+                    fmt::print("    std::memory_order_relaxed)) {{\n");
+                    fmt::print("    break; // successfully inserted\n");
+                    fmt::print("}} else {{\n");
+                    fmt::print("    delete current; // prevent memory leak before retrying\n");
+                    fmt::print("}}\n");
+
+                       
                                                 
                         
                         
-                        fmt::print("size_t partitionId = hash & ({}-1); // q02 and q03 always put into partition0 ( with top bits ) so get low 8 bits for partitioning\n", num_partitions);
-                        //fmt::print("uint64_t randomized1 = hll_hash(hash);\n");
-                        
                        
-                        //fmt::print("{}[partitionId].insert(k);\n", unordered_set);
-                        fmt::print("auto& buf = {}.local(partitionId);\n", parallelpartitionbuffer);
-
-                      
-
-                        fmt::print("auto* raw = buf.storeTuple();\n");
-
-                        // Placement new → construct tuple in-place (safe + correct!)
-                        fmt::print("new (raw) {} {{ std::tuple{{{}}},std::tuple{{{}}}, nullptr }};\n", HashEntry, formatVarnames(groupKeyIUs.v), formatVarnames(resultIUs()));
-
 
                     
 
                         
                        
+                            });
 
-
-                        
+                        fmt::print("{} :;\n",next_entry1);
                         
                         });
 
-                        fmt::print("localHT.clear();\n");   // Closing evict_to lambda
-                        fmt::print("entryCount = 0;\n");  // Reset entry count
+                        });
+                        
+                        fmt::print("localHT.clear();\n");
+                        fmt::print("entryCount = 0;\n");
 
 
         });
@@ -823,7 +957,7 @@ struct GroupBy : public Operator {
 
                
 
-
+genBlock(fmt::format("if (!{});\n", big_cardinality), [&]() {
 
           
 
@@ -887,7 +1021,7 @@ struct GroupBy : public Operator {
                 
                 
                 
-                fmt::print("size_t bucket = (hash >> shift) & ({} - 1);\n", capacity);
+                fmt::print("size_t bucket = (hash >> shift) & ({} - 1);\n", capacity1);
 
                 fmt::print(" {}* head = {}[bucket].load(std::memory_order_acquire);\n", HashEntry, castable);
 
@@ -995,6 +1129,8 @@ struct GroupBy : public Operator {
            
         });
 fmt::print(");\n");
+
+});
 
  /*auto elapsed = genVar("elapsed");
         fmt::print("std::chrono::duration<double> {} =  std::chrono::high_resolution_clock::now() - {};\n",elapsed, start_time);
