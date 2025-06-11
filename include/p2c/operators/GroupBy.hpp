@@ -185,7 +185,8 @@ struct GroupBy : public Operator {
     fmt::print("struct {} {{\n", HashEntry);
     fmt::print("  std::tuple<{}> key;\n", formatTypes(groupKeyIUs.v)); // key + payload
     fmt::print("  std::tuple<{}> result;\n", formatTypes(resultIUs())); // key + payload
-    fmt::print("  std::atomic<{}*> next;\n", HashEntry);
+    
+    fmt::print("  {}* next;\n", HashEntry);
     fmt::print("}};\n");
 
 
@@ -597,7 +598,7 @@ struct GroupBy : public Operator {
 
             auto castable = genVar("castable");
 
-             fmt::print("std::vector<std::atomic<{}*>> {}( {});\n", HashEntry, castable, capacity);
+             fmt::print("std::vector<{}*> {}( {});\n", HashEntry, castable, capacity);
 
 
 
@@ -669,14 +670,14 @@ struct GroupBy : public Operator {
                 
                 
                 
-                fmt::print("size_t bucket = (hash >> shift) & ({} - 1);\n", capacity);
+                fmt::print("size_t bucket = hash & ({} - 1);\n", capacity);
 
-                fmt::print(" {}* head = {}[bucket].load(std::memory_order_acquire);\n", HashEntry, castable);
+                fmt::print(" {}* head = {}[bucket];\n", HashEntry, castable);
 
                 fmt::print("bool found = false;\n");
 
 
-                genBlock(fmt::format("for ({}* entry = head; entry != nullptr; entry = entry->next.load(std::memory_order_relaxed))", HashEntry  ), [&]() {
+                genBlock(fmt::format("for ({}* entry = head; entry != nullptr; entry = entry->next)", HashEntry  ), [&]() {
 
 
                                  genBlock(fmt::format("if (entry->key == current->key)"), [&]() {
@@ -747,17 +748,16 @@ struct GroupBy : public Operator {
 
                     
 
-                    fmt::print("// Atomic CAS loop\n");
-                    fmt::print("{}* oldPointer;\n", HashEntry);
-                    genBlock("do", [&]() {
-                        fmt::print("oldPointer = {}[bucket].load(std::memory_order_relaxed);\n",castable);
-                        fmt::print("current->next.store(oldPointer, std::memory_order_relaxed);\n");
-                    });
-                    fmt::print("while (!{}[bucket].compare_exchange_strong(\n",castable);
-                    fmt::print("    oldPointer, current,\n");
-                    fmt::print("    std::memory_order_release,\n");
-                    fmt::print("    std::memory_order_relaxed));\n");
+                    
 
+                    fmt::print("// Direct insertion\n");
+                    fmt::print("{}* oldHead = {}[bucket];\n", HashEntry, castable);
+                    fmt::print("current->next = oldHead;\n");
+                    fmt::print("{}[bucket] = current;\n", castable);
+
+
+
+               
 
 
 
@@ -792,7 +792,7 @@ fmt::print(");\n");
         auto iVar = genVar("i");
 
         genBlock(fmt::format("for (size_t {} = r.begin; {} < r.end; ++{})", iVar, iVar, iVar), [&]() {
-              fmt::print("auto* entry = {}[{}].load(std::memory_order_acquire);\n", castable, iVar);
+              fmt::print("auto* entry = {}[{}];\n", castable, iVar);
 
            genBlock(fmt::format("while (entry)"), [&]() {
             
@@ -814,7 +814,7 @@ fmt::print(");\n");
                 IU* iu = &aggs[i]->resultIU;
                 provideIU(iu, fmt::format("get<{}>(entry->result)", i));
             }
-            fmt::print("entry = entry->next.load(std::memory_order_relaxed);\n");
+            fmt::print("entry = entry->next;\n");
 
             consume();
 
