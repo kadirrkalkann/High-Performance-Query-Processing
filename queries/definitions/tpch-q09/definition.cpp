@@ -4,7 +4,7 @@ int main()
 {
     UserBenchmarkParameters ubp;
     ubp.largestTable = "lineitem";
-    auto orders0 = make_unique<Scan>("orders");
+    auto orders0 = make_unique<VectorScan>("orders");
     IU* o_comment_57 = orders0->getIU("o_comment");
     IU* o_clerk_55 = orders0->getIU("o_clerk");
     IU* o_shippriority_56 = orders0->getIU("o_shippriority");
@@ -14,7 +14,7 @@ int main()
     IU* o_orderpriority_54 = orders0->getIU("o_orderpriority");
     IU* o_custkey_50 = orders0->getIU("o_custkey");
     IU* o_orderkey_49 = orders0->getIU("o_orderkey");
-    auto lineitem1 = make_unique<Scan>("lineitem");
+    auto lineitem1 = make_unique<VectorScan>("lineitem");
     IU* l_shipinstruct_35 = lineitem1->getIU("l_shipinstruct");
     IU* l_partkey_23 = lineitem1->getIU("l_partkey");
     IU* l_suppkey_24 = lineitem1->getIU("l_suppkey");
@@ -31,13 +31,13 @@ int main()
     IU* l_shipdate_32 = lineitem1->getIU("l_shipdate");
     IU* l_commitdate_33 = lineitem1->getIU("l_commitdate");
     IU* l_receiptdate_34 = lineitem1->getIU("l_receiptdate");
-    auto partsupp2 = make_unique<Scan>("partsupp");
+    auto partsupp2 = make_unique<VectorScan>("partsupp");
     IU* ps_comment_45 = partsupp2->getIU("ps_comment");
     IU* ps_supplycost_44 = partsupp2->getIU("ps_supplycost");
     IU* ps_availqty_43 = partsupp2->getIU("ps_availqty");
     IU* ps_suppkey_42 = partsupp2->getIU("ps_suppkey");
     IU* ps_partkey_41 = partsupp2->getIU("ps_partkey");
-    auto part3 = make_unique<Scan>("part");
+    auto part3 = make_unique<VectorScan>("part");
     IU* p_comment_8 = part3->getIU("p_comment");
     IU* p_retailprice_7 = part3->getIU("p_retailprice");
     IU* p_container_6 = part3->getIU("p_container");
@@ -53,7 +53,7 @@ int main()
     auto selIu0 = make_unique<IUExp>(computedIU0);
     auto sel13 = make_unique<Selection>(std::move(map1), make_unique<IUExp>(computedIU0));
     auto join4 = make_unique<InnerJoin>(std::move(sel13), std::move(partsupp2), std::vector<IU*> { p_partkey_0 }, std::vector<IU*> { ps_partkey_41 }, nullptr);
-    auto supplier5 = make_unique<Scan>("supplier");
+    auto supplier5 = make_unique<VectorScan>("supplier");
     IU* s_comment_18 = supplier5->getIU("s_comment");
     IU* s_phone_16 = supplier5->getIU("s_phone");
     IU* s_nationkey_15 = supplier5->getIU("s_nationkey");
@@ -61,7 +61,7 @@ int main()
     IU* s_acctbal_17 = supplier5->getIU("s_acctbal");
     IU* s_name_13 = supplier5->getIU("s_name");
     IU* s_suppkey_12 = supplier5->getIU("s_suppkey");
-    auto nation6 = make_unique<Scan>("nation");
+    auto nation6 = make_unique<VectorScan>("nation");
     IU* n_comment_64 = nation6->getIU("n_comment");
     IU* n_regionkey_63 = nation6->getIU("n_regionkey");
     IU* n_name_62 = nation6->getIU("n_name");

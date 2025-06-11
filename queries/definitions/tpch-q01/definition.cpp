@@ -4,7 +4,7 @@ int main()
 {
     UserBenchmarkParameters ubp;
     ubp.largestTable = "lineitem";
-    auto lineitem0 = make_unique<Scan>("lineitem");
+    auto lineitem0 = make_unique<VectorScan>("lineitem");
     IU* l_comment_15 = lineitem0->getIU("l_comment");
     IU* l_shipmode_14 = lineitem0->getIU("l_shipmode");
     IU* l_orderkey_0 = lineitem0->getIU("l_orderkey");

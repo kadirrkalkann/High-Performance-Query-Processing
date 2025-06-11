@@ -4,7 +4,7 @@ int main()
 {
     UserBenchmarkParameters ubp;
     ubp.largestTable = "lineitem";
-    auto lineitem0 = make_unique<Scan>("lineitem");
+    auto lineitem0 = make_unique<VectorScan>("lineitem");
     IU* l_comment_38 = lineitem0->getIU("l_comment");
     IU* l_shipmode_37 = lineitem0->getIU("l_shipmode");
     IU* l_partkey_24 = lineitem0->getIU("l_partkey");
@@ -26,7 +26,7 @@ int main()
     IU* computedIU0 = map3->getIU("computedIU0");
     auto selIu0 = make_unique<IUExp>(computedIU0);
     auto sel7 = make_unique<Selection>(std::move(map3), make_unique<IUExp>(computedIU0));
-    auto orders1 = make_unique<Scan>("orders");
+    auto orders1 = make_unique<VectorScan>("orders");
     IU* o_comment_19 = orders1->getIU("o_comment");
     IU* o_clerk_17 = orders1->getIU("o_clerk");
     IU* o_orderdate_15 = orders1->getIU("o_orderdate");
@@ -41,7 +41,7 @@ int main()
     IU* computedIU1 = map4->getIU("computedIU1");
     auto selIu1 = make_unique<IUExp>(computedIU1);
     auto sel8 = make_unique<Selection>(std::move(map4), make_unique<IUExp>(computedIU1));
-    auto customer2 = make_unique<Scan>("customer");
+    auto customer2 = make_unique<VectorScan>("customer");
     IU* c_mktsegment_6 = customer2->getIU("c_mktsegment");
     IU* c_phone_4 = customer2->getIU("c_phone");
     IU* c_nationkey_3 = customer2->getIU("c_nationkey");

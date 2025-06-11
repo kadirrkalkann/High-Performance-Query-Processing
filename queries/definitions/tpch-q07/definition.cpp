@@ -4,7 +4,7 @@ int main()
 {
     UserBenchmarkParameters ubp;
     ubp.largestTable = "lineitem";
-    auto lineitem0 = make_unique<Scan>("lineitem");
+    auto lineitem0 = make_unique<VectorScan>("lineitem");
     IU* l_comment_25 = lineitem0->getIU("l_comment");
     IU* l_shipmode_24 = lineitem0->getIU("l_shipmode");
     IU* l_shipinstruct_23 = lineitem0->getIU("l_shipinstruct");
@@ -31,7 +31,7 @@ int main()
     IU* computedIU1 = map6->getIU("computedIU1");
     auto selIu1 = make_unique<IUExp>(computedIU1);
     auto sel14 = make_unique<Selection>(std::move(map6), make_unique<IUExp>(computedIU1));
-    auto supplier1 = make_unique<Scan>("supplier");
+    auto supplier1 = make_unique<VectorScan>("supplier");
     IU* s_comment_6 = supplier1->getIU("s_comment");
     IU* s_acctbal_5 = supplier1->getIU("s_acctbal");
     IU* s_nationkey_3 = supplier1->getIU("s_nationkey");
@@ -39,7 +39,7 @@ int main()
     IU* s_address_2 = supplier1->getIU("s_address");
     IU* s_name_1 = supplier1->getIU("s_name");
     IU* s_suppkey_0 = supplier1->getIU("s_suppkey");
-    auto nation2 = make_unique<Scan>("nation");
+    auto nation2 = make_unique<VectorScan>("nation");
     IU* n_comment_55 = nation2->getIU("n_comment");
     IU* n_regionkey_54 = nation2->getIU("n_regionkey");
     IU* n_name_53 = nation2->getIU("n_name");
@@ -53,7 +53,7 @@ int main()
     IU* n_name_73 = n_name_53;
     auto join3 = make_unique<InnerJoin>(std::move(sel15), std::move(supplier1), std::vector<IU*> { n_nationkey_72 }, std::vector<IU*> { s_nationkey_3 }, nullptr);
     auto join4 = make_unique<InnerJoin>(std::move(join3), std::move(sel14), std::vector<IU*> { s_suppkey_0 }, std::vector<IU*> { l_suppkey_12 }, nullptr);
-    auto orders5 = make_unique<Scan>("orders");
+    auto orders5 = make_unique<VectorScan>("orders");
     IU* o_shippriority_36 = orders5->getIU("o_shippriority");
     IU* o_clerk_35 = orders5->getIU("o_clerk");
     IU* o_orderdate_33 = orders5->getIU("o_orderdate");
@@ -63,7 +63,7 @@ int main()
     IU* o_comment_37 = orders5->getIU("o_comment");
     IU* o_orderstatus_31 = orders5->getIU("o_orderstatus");
     IU* o_orderkey_29 = orders5->getIU("o_orderkey");
-    auto customer6 = make_unique<Scan>("customer");
+    auto customer6 = make_unique<VectorScan>("customer");
     IU* c_comment_48 = customer6->getIU("c_comment");
     IU* c_mktsegment_47 = customer6->getIU("c_mktsegment");
     IU* c_address_43 = customer6->getIU("c_address");
@@ -72,7 +72,7 @@ int main()
     IU* c_acctbal_46 = customer6->getIU("c_acctbal");
     IU* c_nationkey_44 = customer6->getIU("c_nationkey");
     IU* c_custkey_41 = customer6->getIU("c_custkey");
-    auto nation7 = make_unique<Scan>("nation");
+    auto nation7 = make_unique<VectorScan>("nation");
     IU* n_comment_62 = nation7->getIU("n_comment");
     IU* n_regionkey_61 = nation7->getIU("n_regionkey");
     IU* n_name_60 = nation7->getIU("n_name");

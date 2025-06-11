@@ -4,7 +4,7 @@ int main()
 {
     UserBenchmarkParameters ubp;
     ubp.largestTable = "lineitem";
-    auto lineitem0 = make_unique<Scan>("lineitem");
+    auto lineitem0 = make_unique<VectorScan>("lineitem");
     IU* l_shipmode_52 = lineitem0->getIU("l_shipmode");
     IU* l_orderkey_38 = lineitem0->getIU("l_orderkey");
     IU* l_suppkey_40 = lineitem0->getIU("l_suppkey");
@@ -31,7 +31,7 @@ int main()
     IU* computedIU1 = map6->getIU("computedIU1");
     auto selIu1 = make_unique<IUExp>(computedIU1);
     auto sel11 = make_unique<Selection>(std::move(map6), make_unique<IUExp>(computedIU1));
-    auto partsupp1 = make_unique<Scan>("partsupp");
+    auto partsupp1 = make_unique<VectorScan>("partsupp");
     IU* ps_comment_21 = partsupp1->getIU("ps_comment");
     IU* ps_supplycost_20 = partsupp1->getIU("ps_supplycost");
     IU* ps_availqty_19 = partsupp1->getIU("ps_availqty");
@@ -48,7 +48,7 @@ int main()
     gb3->addAggregate(make_unique<AnyAggregate>("ps_availqty_62", ps_availqty_62input));
     IU* ps_availqty_62 = gb3->getIU("ps_availqty_62");
     auto sel4 = make_unique<Selection>(std::move(gb3), std::move(makeCallExp("std::greater()", make_unique<IUExp>(ps_availqty_62), makeCallExp("std::multiplies()", make_unique<ConstExp<double>>(0.500000), make_unique<IUExp>(sum_l_quantity__57)))));
-    auto part5 = make_unique<Scan>("part");
+    auto part5 = make_unique<VectorScan>("part");
     IU* p_comment_33 = part5->getIU("p_comment");
     IU* p_container_31 = part5->getIU("p_container");
     IU* p_size_30 = part5->getIU("p_size");
@@ -64,7 +64,7 @@ int main()
     auto selIu2 = make_unique<IUExp>(computedIU3);
     auto sel12 = make_unique<Selection>(std::move(map11), make_unique<IUExp>(computedIU3));
     auto join6 = make_unique<InnerJoin>(std::move(sel12), std::move(sel4), std::vector<IU*> { p_partkey_25 }, std::vector<IU*> { l_partkey_60 }, nullptr);
-    auto supplier7 = make_unique<Scan>("supplier");
+    auto supplier7 = make_unique<VectorScan>("supplier");
     IU* s_comment_6 = supplier7->getIU("s_comment");
     IU* s_acctbal_5 = supplier7->getIU("s_acctbal");
     IU* s_nationkey_3 = supplier7->getIU("s_nationkey");

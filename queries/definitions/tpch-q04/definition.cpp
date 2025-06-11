@@ -4,7 +4,7 @@ int main()
 {
     UserBenchmarkParameters ubp;
     ubp.largestTable = "lineitem";
-    auto lineitem0 = make_unique<Scan>("lineitem");
+    auto lineitem0 = make_unique<VectorScan>("lineitem");
     IU* l_comment_27 = lineitem0->getIU("l_comment");
     IU* l_orderkey_12 = lineitem0->getIU("l_orderkey");
     IU* l_shipmode_26 = lineitem0->getIU("l_shipmode");
@@ -26,7 +26,7 @@ int main()
     IU* computedIU0 = map3->getIU("computedIU0");
     auto selIu0 = make_unique<IUExp>(computedIU0);
     auto sel5 = make_unique<Selection>(std::move(map3), make_unique<IUExp>(computedIU0));
-    auto orders1 = make_unique<Scan>("orders");
+    auto orders1 = make_unique<VectorScan>("orders");
     IU* o_comment_8 = orders1->getIU("o_comment");
     IU* o_shippriority_7 = orders1->getIU("o_shippriority");
     IU* o_clerk_6 = orders1->getIU("o_clerk");
