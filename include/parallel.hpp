@@ -315,42 +315,61 @@ public:
 
 
 
-
-template <typename TupleFormat, size_t NumPartitions >
+template <typename TupleFormat, size_t NumPartitions>
 class ParallelPartitionBuffer {
+    // Use vector instead of array since ThreadLocalBuffer isn't default constructible
     using PartitionArray = std::vector<ThreadLocalBuffer<TupleFormat>>;
 
-   
-
-    size_t allocSize;
-    size_t tupleSize;
     enumerable_thread_specific<PartitionArray> partitionedLocals;
-public:
-    ParallelPartitionBuffer(size_t alloc_size = 64 * 1024, size_t tuple_size = sizeof(TupleFormat))
-        : allocSize(alloc_size), tupleSize(tuple_size),
-          partitionedLocals([=]() {
-              PartitionArray arr;
-              arr.reserve(NumPartitions); 
-              for (size_t i = 0; i < NumPartitions; ++i)
-                  arr.emplace_back(alloc_size, tuple_size); // Construct each with args
-              return arr;
-          }) {}
 
+public:
+    ParallelPartitionBuffer(size_t alloc_size = 64 * 1024,
+                           size_t tuple_size = sizeof(TupleFormat))
+        : partitionedLocals([=]() {
+              // Create vector and reserve space
+              PartitionArray arr;
+              arr.reserve(NumPartitions);
+              
+              // Construct each ThreadLocalBuffer in place
+              for (size_t i = 0; i < NumPartitions; ++i) {
+                  arr.emplace_back(alloc_size, tuple_size);
+              }
+              return arr;
+          })
+    {}
+
+    // ——— Fast per-tuple path ———
+    // Call this once at the start of your thread's loop:
+    PartitionArray& local() {
+        return partitionedLocals.local();
+    }
+
+    // Then inside your hot loop, immediately index into the cached array:
+    //
+    // auto& parts = buffer.local();
+    // size_t pid = /* compute partition id */;
+    // auto* slot = parts[pid].storeTuple();
+    // new (slot) TupleFormat{ ... };
+
+    // ——— Fallback per-partition path ———
+    // If you really need to grab a single partition on the fly:
     ThreadLocalBuffer<TupleFormat>& local(size_t partitionId) {
         return partitionedLocals.local()[partitionId];
     }
 
+    // Finalize all thread-local buffers
     void finalize() {
         for (auto& arr : partitionedLocals)
             for (auto& buf : arr)
                 buf.finalize();
     }
 
+    // Allow iterating over all threads' arrays (e.g. to merge or spill)
     auto begin() { return partitionedLocals.begin(); }
-    auto end() { return partitionedLocals.end(); }
-
-    
+    auto end()   { return partitionedLocals.end(); }
 };
+
+
 
 
 
@@ -409,14 +428,6 @@ private:
     }
 };
 
-uint64_t hll_hash(uint64_t x) {
-    x ^= x >> 33;
-    x *= 0xff51afd7ed558ccd;
-    x ^= x >> 33;
-    x *= 0xc4ceb9fe1a85ec53;
-    x ^= x >> 33;
-    return x;
-}
 
 // Non-temporal buffer implementations
 template <typename TupleFormat>
@@ -580,6 +591,85 @@ public:
     void evict_non_temporal(size_t partition_id, const Key& key, const Value& value) {
         auto& buffer = local(partition_id);
         buffer.storeTupleNonTemporal(std::make_pair(key, value));
+    }
+};
+
+template <typename Key, typename Value, size_t NumPartitions>
+class ParallelPartitionHashTable {
+private:
+    using HashTable = std::unordered_map<Key, Value>;
+    using PartitionArray = std::array<HashTable, NumPartitions>;
+    enumerable_thread_specific<PartitionArray> partitioned_locals;
+
+public:
+    ParallelPartitionHashTable() 
+        : partitioned_locals([]() {
+            PartitionArray arr;
+            // Reserve space in each partition's hash table
+            for (auto& partition : arr) {
+                partition.reserve(1024);  // Initial capacity
+            }
+            return arr;
+        }) {}
+
+    // Non-const version for modification
+    HashTable& local(size_t partitionId) {
+        return partitioned_locals.local()[partitionId];
+    }
+
+    // Const version for read-only access
+    const HashTable& local(size_t partitionId) const {
+        return partitioned_locals.local()[partitionId];
+    }
+
+    void evict(size_t partitionId, const Key& key, const Value& value) {
+        auto& table = local(partitionId);
+        table[key] = value;
+    }
+
+    void evict_batch(size_t partitionId, const std::vector<std::pair<Key, Value>>& entries) {
+        auto& table = local(partitionId);
+        for (const auto& [key, value] : entries) {
+            table[key] = value;
+        }
+    }
+
+    // Non-const version for modification
+    std::vector<std::pair<Key, Value>> get_partition_values(size_t partitionId) {
+        std::vector<std::pair<Key, Value>> result;
+        const auto& table = local(partitionId);
+        result.reserve(table.size());
+        for (const auto& [key, value] : table) {
+            result.emplace_back(key, value);
+        }
+        return result;
+    }
+
+    // Const version for read-only access
+    std::vector<std::pair<Key, Value>> get_partition_values(size_t partitionId) const {
+        std::vector<std::pair<Key, Value>> result;
+        const auto& table = local(partitionId);
+        result.reserve(table.size());
+        for (const auto& [key, value] : table) {
+            result.emplace_back(key, value);
+        }
+        return result;
+    }
+
+    void clear_partition(size_t partitionId) {
+        local(partitionId).clear();
+    }
+
+    size_t get_partition_size(size_t partitionId) const {
+        return local(partitionId).size();
+    }
+
+    size_t get_total_size() const {
+        size_t total = 0;
+        for (size_t i = 0; i < NumPartitions; ++i) {
+            total += get_partition_size(i);
+        }
+        return total;
     }
 };
 
