@@ -315,61 +315,92 @@ public:
 
 
 
-template <typename TupleFormat, size_t NumPartitions>
+template <typename TupleFormat, typename HashKey, typename HashValue, size_t NumPartitions>
 class ParallelPartitionBuffer {
-    // Use vector instead of array since ThreadLocalBuffer isn't default constructible
-    using PartitionArray = std::vector<ThreadLocalBuffer<TupleFormat>>;
+    struct LocalData {
+        std::unordered_map<HashKey, HashValue> localHashTable;
+        std::vector<ThreadLocalBuffer<TupleFormat>> partitionBuffers;
 
-    enumerable_thread_specific<PartitionArray> partitionedLocals;
+        LocalData(size_t allocSize, size_t tupleSize) {
+            partitionBuffers.reserve(NumPartitions);
+            for (size_t i = 0; i < NumPartitions; ++i) {
+                partitionBuffers.emplace_back(allocSize, tupleSize);
+            }
+        }
+    };
+
+    enumerable_thread_specific<LocalData> localData;
+    size_t allocSize;
+    size_t tupleSize;
 
 public:
     ParallelPartitionBuffer(size_t alloc_size = 64 * 1024,
-                           size_t tuple_size = sizeof(TupleFormat))
-        : partitionedLocals([=]() {
-              // Create vector and reserve space
-              PartitionArray arr;
-              arr.reserve(NumPartitions);
-              
-              // Construct each ThreadLocalBuffer in place
-              for (size_t i = 0; i < NumPartitions; ++i) {
-                  arr.emplace_back(alloc_size, tuple_size);
-              }
-              return arr;
-          })
-    {}
+                            size_t tuple_size = sizeof(TupleFormat))
+        : allocSize(alloc_size), tupleSize(tuple_size),
+          localData([=]() { return LocalData(alloc_size, tuple_size); }) {}
 
-    // ——— Fast per-tuple path ———
-    // Call this once at the start of your thread's loop:
-    PartitionArray& local() {
-        return partitionedLocals.local();
+    // Accessors
+    auto& local() { return localData.local(); }
+    auto begin() { return localData.begin(); }
+    auto end()   { return localData.end(); }
+
+    auto begin() const { return localData.begin(); }
+    auto end()   const { return localData.end(); }
+
+    // Access partition buffer by partitionId
+    ThreadLocalBuffer<TupleFormat>& getPartitionBuffer(size_t partitionId) {
+        return localData.local().partitionBuffers[partitionId];
     }
 
-    // Then inside your hot loop, immediately index into the cached array:
-    //
-    // auto& parts = buffer.local();
-    // size_t pid = /* compute partition id */;
-    // auto* slot = parts[pid].storeTuple();
-    // new (slot) TupleFormat{ ... };
-
-    // ——— Fallback per-partition path ———
-    // If you really need to grab a single partition on the fly:
-    ThreadLocalBuffer<TupleFormat>& local(size_t partitionId) {
-        return partitionedLocals.local()[partitionId];
-    }
-
-    // Finalize all thread-local buffers
+    // Finalize buffers
     void finalize() {
-        for (auto& arr : partitionedLocals)
-            for (auto& buf : arr)
+        for (auto& local : localData) {
+            for (auto& buf : local.partitionBuffers) {
                 buf.finalize();
+            }
+        }
+        std::atomic_thread_fence(std::memory_order_seq_cst);
     }
 
-    // Allow iterating over all threads' arrays (e.g. to merge or spill)
-    auto begin() { return partitionedLocals.begin(); }
-    auto end()   { return partitionedLocals.end(); }
+    size_t getTotalTupleCount() const {
+        size_t total = 0;
+        for (const auto& local : localData) {
+            for (const auto& buf : local.partitionBuffers) {
+                total += buf.getTupleCount();
+            }
+        }
+        return total;
+    }
+
+    template <typename Tuple>
+    size_t hashKeyGeneric(const Tuple& key) {
+        if constexpr (std::tuple_size_v<Tuple> == 0) {
+            return 0x517cc1b727220a95ul; // hardcoded hash for empty tuple
+        } else {
+            size_t hash = 0;
+            std::apply([&](const auto&... elems) {
+                ((hash = p2c::combineHashes(hash, murmur::hash64bit(elems))), ...);
+            }, key);
+            return hash;
+        }
+    }
+
+    void flush() {
+        for (auto& local : localData) {
+            for (const auto& [key, value] : local.localHashTable) {
+                size_t hash = hashKeyGeneric(key);
+                size_t partitionId = hash & (NumPartitions - 1);
+
+                auto* slot = local.partitionBuffers[partitionId].storeTuple();
+                new (slot) TupleFormat{key, value};  // Adjust if TupleFormat differs
+            }
+            local.localHashTable.clear();
+        }
+    }
+
+
+    
 };
-
-
 
 
 
