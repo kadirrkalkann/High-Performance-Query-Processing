@@ -176,8 +176,8 @@ struct GroupBy : public Operator {
     auto hll = genVar("hll");
         
      auto localHTCapacity = genVar("localHTCapacity");
-    fmt::print("constexpr size_t {} = 1024;\n",localHTCapacity);  
-    fmt::print("constexpr size_t {} = 64;\n",num_partitions);  
+    fmt::print("constexpr size_t {} = 2048;\n",localHTCapacity);  
+    fmt::print("constexpr size_t {} = 256;\n",num_partitions);  
     fmt::print("HyperLogLog {};\n",hll);
 
      auto HashEntry = genVar("HashEntry");
@@ -186,6 +186,16 @@ struct GroupBy : public Operator {
     fmt::print("  std::tuple<{}> key;\n", formatTypes(groupKeyIUs.v)); // key + payload
     fmt::print("  std::tuple<{}> result;\n", formatTypes(resultIUs())); // key + payload
     fmt::print("  std::atomic<{}*> next;\n", HashEntry);
+    fmt::print("}};\n");
+
+     auto HashEntryinput = genVar("HashEntryinput");
+
+   // Define HashEntry struct with atomic marker
+    fmt::print("struct {} {{\n", HashEntryinput);
+    // Generate fields dynamically based on orderedIUs
+    for (size_t i = 0; i < orderedIUs.size(); ++i) {
+        fmt::print("  {} field{};\n", tname(orderedIUs[i]->type), i);
+    }
     fmt::print("}};\n");
 
 
@@ -199,8 +209,8 @@ struct GroupBy : public Operator {
 
 
   
-      fmt::print("ParallelTupleBuffer<std::tuple<{}>> {};\n",
-        formatTypes(orderedIUs), tupleBufVar);
+      fmt::print("ParallelTupleBuffer<{}> {};\n",
+        HashEntryinput, tupleBufVar);
 
    
 
@@ -209,11 +219,19 @@ struct GroupBy : public Operator {
         
         
         auto Output = genVar("Output");
-        fmt::print("using {} = std::tuple<{}>;\n",Output, formatTypes(orderedIUs)); // key + payload
         
 
-        fmt::print("auto* raw = ({}*) {}.storeTuple();\n",Output, localBufVar);
-        fmt::print("*raw = {}{{{}}};\n",Output, formatVarnames(orderedIUs));
+            fmt::print("auto* raw = {}.storeTuple();\n", localBufVar);
+
+            // Placement new → construct tuple in-place (safe + correct!)
+            fmt::print("new (raw) {} {{ ", HashEntryinput);
+            std::vector<std::string> fieldInits;
+            for (size_t i = 0; i < orderedIUs.size(); ++i) {
+                fieldInits.push_back(fmt::format("{}", formatVarnames({orderedIUs[i]})));
+            }
+            fmt::print("{} }};\n", fmt::join(fieldInits, ", "));
+
+        
     }, [&]() {
         fmt::print("auto& {} = {}.local();\n", localBufVar, tupleBufVar);
 
@@ -269,15 +287,21 @@ struct GroupBy : public Operator {
     fmt::print("using {} = std::tuple<{}>;\n",TupleTypeGroupBy, formatTypes(orderedIUs));
 
   
-    /*auto start_time = genVar("start_time");
-    fmt::print("auto {} = std::chrono::high_resolution_clock::now();\n",start_time);*/
+    auto start_time = genVar("start_time");
+    fmt::print("auto {} = std::chrono::high_resolution_clock::now();\n",start_time);
 
 
-    genBlock(fmt::format("for (auto& buf : {})", tupleBufVar), [&]() {
+        genBlock(fmt::format("parallel_for_threadbuffers<{}>({}, [&](const ThreadLocalBuffer<{}>& threadBuffer)", 
+                     HashEntryinput, tupleBufVar, HashEntryinput), [&]() {
+
     
     //fmt::print("std::cout << \"bufcount = \" << buf.getTupleCount() <<  std::endl;\n");
 
-    genBlock(fmt::format("parallel_for_phase_1(BlockedRange{{0, buf.getTupleCount()}}, [&](BlockedRange r)"), [&]() {
+    genBlock("for (const auto& buf : threadBuffer.buffers())", [&]() {
+                fmt::print("const hpqp::Buffer<{}>* buffer = buf.get();\n", HashEntryinput);
+                fmt::print("{}* entries = reinterpret_cast<{}*>(const_cast<hpqp::Buffer<{}>*>(buffer) + 1);\n", 
+                        HashEntryinput, HashEntryinput, HashEntryinput);
+
 
             
             
@@ -292,14 +316,15 @@ struct GroupBy : public Operator {
 
 
 
-            genBlock("for (size_t i = r.begin; i < r.end; ++i)", [&]() {
+            genBlock("for (size_t i = 0; i < buffer->count; ++i)", [&]() {
                 
-                fmt::print("const {}& input = buf[i];\n", TupleTypeGroupBy);
+                
+                fmt::print("{}* input = &entries[i];\n", HashEntryinput);
 
 
                     std::vector<std::string> keyElems;
                     for (size_t i = 0; i < groupKeyIUs.v.size(); ++i)
-                        keyElems.push_back(fmt::format("std::get<{}>(input)", i));
+                        keyElems.push_back(fmt::format("input->field{}", i));
                     fmt::print("auto key = std::make_tuple({});\n", fmt::join(keyElems, ", "));
 
 
@@ -429,7 +454,7 @@ struct GroupBy : public Operator {
                                 }
                                 if (fieldIndex == -1)
                                     throw std::runtime_error("Could not find aggregate IU in input tuple.");
-                                initValues.push_back(fmt::format("std::get<{}>(input)", fieldIndex));
+                                initValues.push_back(fmt::format("input->field{}", fieldIndex));
                             } else {
                                 initValues.push_back(agg->genInitValue());
                             }
@@ -445,8 +470,6 @@ struct GroupBy : public Operator {
                    
                     for (unsigned i = 0; i < aggs.size(); ++i) {
                         auto& agg = aggs[i];
-                        std::string updateExpr;
-
                         if (agg->inputIU) {
                             int fieldIndex = -1;
                             for (size_t j = 0; j < inputIUs().v.size(); ++j) {
@@ -456,16 +479,12 @@ struct GroupBy : public Operator {
                                 }
                             }
                             if (fieldIndex == -1)
-                                throw std::runtime_error("Aggregate IU not found in input tuple.");
-
+                                throw std::runtime_error("Could not find aggregate IU in input tuple.");
                             std::string oldVal = fmt::format("std::get<{}>(agg)", i);
-                            std::string newVal = fmt::format("std::get<{}>(input)", fieldIndex);
-                            updateExpr = agg->genUpdate(oldVal, newVal);
-                        } else {
-                            updateExpr = agg->genUpdate(fmt::format("std::get<{}>(agg)", i));
+                            std::string newVal = fmt::format("input->field{}", fieldIndex);
+                            std::string updateExpr = agg->genUpdate(oldVal, newVal);
+                            fmt::print("{} = {};\n", oldVal, updateExpr);
                         }
-
-                        fmt::print("std::get<{}>(agg) = {};\n", i, updateExpr);
                     }
 
 
@@ -554,18 +573,18 @@ struct GroupBy : public Operator {
                         fmt::print("localHT.clear();\n");   // Closing evict_to lambda
                         fmt::print("entryCount = 0;\n");  // Reset entry count
 
-
+            });
         });
         fmt::print(");\n");  // endparal_for
-        });
+        
        
         // Finalize materialization
         fmt::print("{}.finalize();\n", parallelpartitionbuffer);
 
 
-       /* auto elapsed1 = genVar("elapsed1");
+       auto elapsed1 = genVar("elapsed1");
         fmt::print("std::chrono::duration<double> {} =  std::chrono::high_resolution_clock::now() - {};\n",elapsed1, start_time);
-        //fmt::print("std::cout << \"GroupBy first took \" << {}.count() << \" seconds\" << std::endl;\n",elapsed1);*/
+        fmt::print("std::cout << \"GroupBy first took \" << {}.count() << \" seconds\" << std::endl;\n",elapsed1);
 
         
 
@@ -875,9 +894,9 @@ struct GroupBy : public Operator {
         });
 fmt::print(");\n");
 
- /*auto elapsed = genVar("elapsed");
+ auto elapsed = genVar("elapsed");
         fmt::print("std::chrono::duration<double> {} =  std::chrono::high_resolution_clock::now() - {};\n",elapsed, start_time);
-        //fmt::print("std::cout << \"GroupBy took \" << {}.count() << \" seconds\" << std::endl;\n",elapsed);*/
+        fmt::print("std::cout << \"GroupBy took \" << {}.count() << \" seconds\" << std::endl;\n",elapsed);
 
 //fmt::print("std::cout << \"no_distinct_keysin_p0 = \" << {} <<  std::endl;\n", no_distinct_keysin_p0);
 

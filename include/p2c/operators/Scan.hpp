@@ -52,7 +52,7 @@ struct Scan : public Operator {
 
     auto elapsed1 = genVar("elapsed1");
     fmt::print("std::chrono::duration<double> {} =  std::chrono::high_resolution_clock::now() - {};\n",elapsed1, start_time);
-    //fmt::print("std::cout << \"scan first took \" << {}.count() << \" seconds\" << std::endl;\n",elapsed1);
+    fmt::print("std::cout << \"scan  took \" << {}.count() << \" seconds\" << std::endl;\n",elapsed1);
 
     
     

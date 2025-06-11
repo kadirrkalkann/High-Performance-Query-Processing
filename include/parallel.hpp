@@ -673,6 +673,38 @@ public:
     }
 };
 
+template <typename TupleType>
+void parallel_for_threadbuffers(ParallelTupleBuffer<TupleType>& tupleBuffer,
+                                const std::function<void(const ThreadLocalBuffer<TupleType>&)>& cb) {
+    size_t totalBuffers = tupleBuffer.getBufferCount();
+    size_t threads = std::thread::hardware_concurrency();
+    if (threads == 0) threads = 4;
+
+    std::vector<const ThreadLocalBuffer<TupleType>*> bufferPtrs;
+    for (auto& tlb : tupleBuffer)
+        bufferPtrs.push_back(&tlb);
+
+    // Limit number of threads to available buffers
+    size_t numWorkers = std::min(threads, bufferPtrs.size());
+
+    std::vector<std::thread> workers;
+
+    for (size_t t = 0; t < numWorkers; ++t) {
+        size_t begin = (t * totalBuffers) / numWorkers;
+        size_t end = ((t + 1) * totalBuffers) / numWorkers;
+        workers.emplace_back([=, &bufferPtrs]() {
+            for (size_t i = begin; i < end; ++i) {
+                cb(*bufferPtrs[i]);
+            }
+        });
+    }
+
+    for (auto& w : workers)
+        w.join();
+
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+}
+
 
 
 
