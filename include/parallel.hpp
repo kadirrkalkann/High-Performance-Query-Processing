@@ -375,15 +375,24 @@ public:
     template <typename Tuple>
     size_t hashKeyGeneric(const Tuple& key) {
         if constexpr (std::tuple_size_v<Tuple> == 0) {
-            return 0x517cc1b727220a95ul; // hardcoded hash for empty tuple
+            return 0x517cc1b727220a95ul; // fallback for empty tuple
         } else {
             size_t hash = 0;
             std::apply([&](const auto&... elems) {
-                ((hash = p2c::combineHashes(hash, murmur::hash64bit(elems))), ...);
+                ((hash = p2c::combineHashes(hash, 
+                    [&]() {
+                        if constexpr (std::is_same_v<std::decay_t<decltype(elems)>, std::string_view>) {
+                            return murmur::murmurHash(elems.data(), elems.size());
+                        } else {
+                            return murmur::hash64bit(elems);
+                        }
+                    }()
+                )), ...);
             }, key);
             return hash;
         }
     }
+
 
     void flush() {
         for (auto& local : localData) {

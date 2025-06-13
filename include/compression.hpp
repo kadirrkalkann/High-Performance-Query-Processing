@@ -145,67 +145,16 @@ struct BitpackedPage {
         // pack values into buckets
         auto* src = reinterpret_cast<T*>(input.data());
         auto* dst = page->data;
-        
-        #if defined(__AVX2__)
-            // Use AVX2 for 256-bit operations
-            const __m256i mask = _mm256_set1_epi32((1 << bits_per_value) - 1);
-            const __m256i ref = _mm256_set1_epi32(stats.min);
-            
-            for (unsigned i = 0; i < buckets; ++i) {
-                bucket value = 0;
-                for (unsigned j = 0; j < values_per_bucket; j += 8) {
-                    if (i * values_per_bucket + j < input.size()) {
-                        // Load 8 values
-                        __m256i vals = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(&src[i * values_per_bucket + j]));
-                        // Subtract reference
-                        vals = _mm256_sub_epi32(vals, ref);
-                        // Apply mask
-                        vals = _mm256_and_si256(vals, mask);
-                        
-                        // Pack into bucket
-                        for (int k = 0; k < 8; ++k) {
-                            value |= static_cast<bucket>(_mm256_extract_epi32(vals, k)) << ((j + k) * bits_per_value);
-                        }
-                    }
+        // TODO this algorithm can be implemented much more efficiently
+        for (unsigned i = 0; i < buckets; ++i) {
+            bucket value = 0;
+            for (unsigned j = 0; j < values_per_bucket; ++j) {
+                if (i * values_per_bucket + j < input.size()) {
+                    value |= static_cast<bucket>(src[i * values_per_bucket + j] - page->reference) << (j * bits_per_value);
                 }
-                dst[i] = value;
             }
-        #elif defined(__SSE4_2__)
-            // Use SSE4.2 for 128-bit operations
-            const __m128i mask = _mm_set1_epi32((1 << bits_per_value) - 1);
-            const __m128i ref = _mm_set1_epi32(stats.min);
-            
-            for (unsigned i = 0; i < buckets; ++i) {
-                bucket value = 0;
-                for (unsigned j = 0; j < values_per_bucket; j += 4) {
-                    if (i * values_per_bucket + j < input.size()) {
-                        // Load 4 values
-                        __m128i vals = _mm_loadu_si128(reinterpret_cast<const __m128i*>(&src[i * values_per_bucket + j]));
-                        // Subtract reference
-                        vals = _mm_sub_epi32(vals, ref);
-                        // Apply mask
-                        vals = _mm_and_si128(vals, mask);
-                        
-                        // Pack into bucket
-                        for (int k = 0; k < 4; ++k) {
-                            value |= static_cast<bucket>(_mm_extract_epi32(vals, k)) << ((j + k) * bits_per_value);
-                        }
-                    }
-                }
-                dst[i] = value;
-            }
-        #else
-            // Fallback to scalar implementation
-            for (unsigned i = 0; i < buckets; ++i) {
-                bucket value = 0;
-                for (unsigned j = 0; j < values_per_bucket; ++j) {
-                    if (i * values_per_bucket + j < input.size()) {
-                        value |= static_cast<bucket>(src[i * values_per_bucket + j] - page->reference) << (j * bits_per_value);
-                    }
-                }
-                dst[i] = value;
-            }
-        #endif
+            dst[i] = value;
+        }
 
         return result_size;
     }
@@ -220,64 +169,14 @@ struct BitpackedPage {
         bucket mask = (static_cast<bucket>(1) << bits_per_value) - 1;
         auto* src = data;
         auto* dst = result.data();
-
-        #if defined(__AVX2__)
-            // Use AVX2 for 256-bit operations
-            const __m256i mask_vec = _mm256_set1_epi32(mask);
-            const __m256i ref_vec = _mm256_set1_epi32(reference);
-            
-            for (unsigned i = 0; i < buckets; ++i) {
-                for (unsigned j = 0; j < values_per_bucket; j += 8) {
-                    if (i * values_per_bucket + j < count) {
-                        // Extract 8 values from bucket
-                        __m256i vals = _mm256_setzero_si256();
-                        for (int k = 0; k < 8; ++k) {
-                            vals = _mm256_insert_epi32(vals, 
-                                (src[i] >> ((j + k) * bits_per_value)) & mask, k);
-                        }
-                        
-                        // Add reference
-                        vals = _mm256_add_epi32(vals, ref_vec);
-                        
-                        // Store values
-                        _mm256_storeu_si256(reinterpret_cast<__m256i*>(&dst[i * values_per_bucket + j]), vals);
-                    }
+        /// TODO this algorithm can be implemented much more efficiently
+        for (unsigned i = 0; i < buckets; ++i) {
+            for (unsigned j = 0; j < values_per_bucket; ++j) {
+                if (i * values_per_bucket + j < count) {
+                    dst[i * values_per_bucket + j] = static_cast<T>((src[i] >> (j * bits_per_value)) & mask) + reference;
                 }
             }
-        #elif defined(__SSE4_2__)
-            // Use SSE4.2 for 128-bit operations
-            const __m128i mask_vec = _mm_set1_epi32(mask);
-            const __m128i ref_vec = _mm_set1_epi32(reference);
-            
-            for (unsigned i = 0; i < buckets; ++i) {
-                for (unsigned j = 0; j < values_per_bucket; j += 4) {
-                    if (i * values_per_bucket + j < count) {
-                        // Extract 4 values from bucket
-                        __m128i vals = _mm_setzero_si128();
-                        for (int k = 0; k < 4; ++k) {
-                            vals = _mm_insert_epi32(vals, 
-                                (src[i] >> ((j + k) * bits_per_value)) & mask, k);
-                        }
-                        
-                        // Add reference
-                        vals = _mm_add_epi32(vals, ref_vec);
-                        
-                        // Store values
-                        _mm_storeu_si128(reinterpret_cast<__m128i*>(&dst[i * values_per_bucket + j]), vals);
-                    }
-                }
-            }
-        #else
-            // Fallback to scalar implementation
-            for (unsigned i = 0; i < buckets; ++i) {
-                for (unsigned j = 0; j < values_per_bucket; ++j) {
-                    if (i * values_per_bucket + j < count) {
-                        dst[i * values_per_bucket + j] = static_cast<T>((src[i] >> (j * bits_per_value)) & mask) + reference;
-                    }
-                }
-            }
-        #endif
-
+        }
         return result;
     }
 };
@@ -438,7 +337,7 @@ class PQLColumnCompression<T> : public PQLColumnCompressionBase<T> {
       default: {
         // construct slotted page
         // TODO could do in place, but need to adapt datacolumn type a bit
-        p2c::DataColumn<T> page(stats.output_size);
+        p2c::DataColumn<T> page(stats.output_size, alignof(T));
         auto idx = 0ul;
         auto offset = page.file_size;
         char* data = reinterpret_cast<char*>(page.data());

@@ -36,23 +36,72 @@ struct VectorScan : public Operator {
     
     
     void produce(const IUSet& required, ConsumerFn consume, MorselInitFn init) override {
+
+        auto globalStringBuffer = genVar("globalStringBuffer");
+        fmt::print(" enumerable_thread_specific<std::vector<char>> {}([&]() {{\n",
+             globalStringBuffer);
+        fmt::print("    return std::vector<char> ();\n");
+        fmt::print("}});\n");
+
+
+
         genBlock(fmt::format("parallel_for(BlockedRange{{0, db.num_rowgroups(\"{}\")}}, [&](BlockedRange rowgroups)", relName), [&] {
+             fmt::print("auto& localStringBuffer= {}.local();\n", globalStringBuffer);
+        
         fmt::print("PQLScan scan(db, \"{}\");\n", relName);
         init();  // downstream init
 
         genBlock("for (size_t rgid = rowgroups.begin; rgid < rowgroups.end; ++rgid)", [&] {
             // Load columns
             for (IU* iu : required) {
-                fmt::print("auto col_{} = scan.get_column_chunk<{}>(rgid, {});\n",
+
+                std::string type = tname(iu->type);
+                    if (type == "std::string_view") {
+                          fmt::print("auto col_{} = scan.get_column_chunk<std::string>(rgid, {});\n",
+                        iu->varname, getColumnIndexExpr(*iu));
+                    }
+
+                    else {
+                      fmt::print("auto col_{} = scan.get_column_chunk<{}>(rgid, {});\n",
                         iu->varname, tname(iu->type), getColumnIndexExpr(*iu));
+                    }
+                
             }
 
             fmt::print("size_t rowCount = scan.rows_in_rowgroup(rgid);\n");
 
             // Loop over rows in the row group
             genBlock("for (size_t i = 0; i < rowCount; ++i)", [&] {
+
+
+               
+
+
+
                 for (IU* iu : required) {
-                    provideIU(iu, fmt::format("col_{}[i]", iu->varname));
+
+                    std::string type = tname(iu->type);
+                    if (type == "std::string_view") {
+                         auto original = genVar("original");
+                         auto offset = genVar("offset");
+
+
+                        
+                        
+
+                        fmt::print("std::string_view {} = col_{}[i];\n", original, iu->varname);
+                        fmt::print("size_t {} = localStringBuffer.size();\n", offset);
+                        fmt::print("localStringBuffer.insert(localStringBuffer.end(), {}.begin(), {}.end());\n", original, original);
+                        fmt::print("std::string_view {}(localStringBuffer.data() + {}, {}.size());\n", iu->varname, offset, original);
+                         fmt::print("std::string debug_copy = std::string({});\n",  iu->varname);
+                         fmt::print("std::cout << debug_copy << \"\\n\";\n");
+                        
+                    }
+
+                    else {
+                       provideIU(iu, fmt::format("col_{}[i]", iu->varname));
+                    }
+                    
                 }
                 consume();  // downstream consume
             });
