@@ -16,6 +16,9 @@ namespace p2c {
 // consumer callback function
 using ConsumerFn = std::function<void ()>;
 
+/// called to initialzie morsel state
+using MorselInitFn = std::function<void(void)>;
+
 // generate curly-brace block of C++ code (helper function)
 template <class Fn>
 void genBlock(const std::string& str, Fn fn, const std::source_location& location = std::source_location::current()) {
@@ -38,7 +41,7 @@ struct Operator {
   virtual IUSet availableIUs() = 0;
 
   // generate code for operator providing 'required' IUs and pushing them to 'consume' callback
-  virtual void produce(const IUSet& required, ConsumerFn consume) = 0;
+  virtual void produce(const IUSet& required, ConsumerFn consume, MorselInitFn init) = 0;
 
   // destructor
   virtual ~Operator() = default;

@@ -34,11 +34,28 @@ struct Scan : public Operator {
         return result;
     }
 
-    void produce(const IUSet& required, ConsumerFn consume) override {
-        genBlock(fmt::format("for (uint64_t i = 0; i != db.{}.tupleCount; i++)", relName), [&]() {
-            for (IU* iu : required) provideIU(iu, fmt::format("db.{}.{}[i]", relName, iu->name));
-            consume();
-        });
+    void produce(const IUSet& required, ConsumerFn consume, MorselInitFn init) override {
+         /*auto start_time = genVar("start_time");
+    fmt::print("auto {} = std::chrono::high_resolution_clock::now();\n",start_time);*/
+     
+        genBlock(fmt::format("parallel_for(BlockedRange{{0, db.{}.tupleCount}}, [&](BlockedRange r)",  relName), [&] {
+            init(); // <-- downstream morsel initialization code
+            auto tidvar = genVar("tid");
+            genBlock(fmt::format("for (size_t {} = r.begin; {} < r.end; ++{})", tidvar, tidvar, tidvar), [&]() {
+                for (IU *iu : required)provideIU(iu, fmt::format("db.{}.{}[{}]", relName, iu->name, tidvar));
+                    consume(); // <-- downstream tuple consumption code
+            });
+        }
+    
+    );
+    fmt::print(");\n");
+
+   /* auto elapsed1 = genVar("elapsed1");
+    fmt::print("std::chrono::duration<double> {} =  std::chrono::high_resolution_clock::now() - {};\n",elapsed1, start_time);
+    fmt::print("std::cout << \"scan  took \" << {}.count() << \" seconds\" << std::endl;\n",elapsed1);*/
+
+    
+    
     }
 
     IU* getIU(const std::string& attName) {

@@ -4,7 +4,6 @@
 
 INCLUDE_DIR := include
 
-INPUT_MODE ?= 0
 CXX ?= g++
 COMMON_FLAGS := -std=c++23 -g -Wall -pthread  -march=native -lfmt -I$(INCLUDE_DIR) -I$(INCLUDE_DIR)/provided -I$(INCLUDE_DIR)/p2c 
 
@@ -14,18 +13,12 @@ else
 	FLAGS := ${COMMON_FLAGS} -fsanitize=address,undefined -O0
 endif
 
-ifeq ($(INPUT_MODE),0)
-	FRAME := queryFrame.cpp
-else
-	FRAME := queryFramePQLite.cpp
-endif
-
 PROVIDED_HPP := io.hpp tpch.hpp types.hpp perfevent.hpp parallel.hpp
 STUDENT_HPP := hashtable.hpp
 INCLUDES := $(addprefix $(INCLUDE_DIR)/provided/, $(PROVIDED_HPP)) $(addprefix $(INCLUDE_DIR)/, $(STUDENT_HPP))
 
 clean:
-	rm -f queries/executables/*.out tools/qaas/*.out
+	rm -f queries/*.out tools/qaas/*.out
 .PHONY: clean
 
 # also clean the generated cpp files
@@ -45,7 +38,7 @@ result_fetcher: tools/qaas/result_fetcher.out
 
 # query optimization
 definitions/%: queries/definitions/%/definition.sql optimizer result_fetcher
-	./tools/qaas/optimizer.out $* $(INPUT_MODE) | clang-format --style=WebKit > queries/definitions/$*/definition.cpp
+	./tools/qaas/optimizer.out $* | clang-format --style=WebKit > queries/definitions/$*/definition.cpp
 	./tools/qaas/result_fetcher.out queries/definitions/$* | clang-format --style=WebKit > queries/definitions/$*/result.hpp
 .SECONDARY: queries/definitions/%/definition.cpp  # only optimize the query once
 
@@ -63,4 +56,4 @@ gen/%: codegen/%
 # compile the generated code
 %: gen/%
 	@ln -sf queries/gen/$*.cpp gen.cpp
-	$(CXX) -o queries/executables/$*.out $(FLAGS) $(FRAME)
+	$(CXX) -o queries/executables/$*.out $(FLAGS) queryFrame.cpp

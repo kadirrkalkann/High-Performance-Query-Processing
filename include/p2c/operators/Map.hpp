@@ -20,13 +20,14 @@ struct Map : public Operator {
 
     IUSet availableIUs() override { return input->availableIUs() | IUSet({&iu}); }
 
-    void produce(const IUSet& required, ConsumerFn consume) override {
+    void produce(const IUSet& required, ConsumerFn consume, MorselInitFn init) override {
+
         input->produce((required | exp->iusUsed()) - IUSet({&iu}), [&]() {
             genBlock("", [&]() {
                 provideIU(&iu, exp->compile());
                 consume();
             });
-        });
+        },init);
     }
 
     IU* getIU(const std::string& attName) {
