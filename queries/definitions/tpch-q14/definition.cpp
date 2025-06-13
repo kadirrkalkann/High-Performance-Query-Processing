@@ -1,0 +1,61 @@
+#include "../../includes.hpp"
+#include "result.hpp"
+int main()
+{
+    UserBenchmarkParameters ubp;
+    ubp.largestTable = "part";
+    auto part0 = make_unique<Scan>("part");
+    IU* p_comment_27 = part0->getIU("p_comment");
+    IU* p_retailprice_26 = part0->getIU("p_retailprice");
+    IU* p_size_24 = part0->getIU("p_size");
+    IU* p_container_25 = part0->getIU("p_container");
+    IU* p_type_23 = part0->getIU("p_type");
+    IU* p_brand_22 = part0->getIU("p_brand");
+    IU* p_mfgr_21 = part0->getIU("p_mfgr");
+    IU* p_name_20 = part0->getIU("p_name");
+    IU* p_partkey_19 = part0->getIU("p_partkey");
+    auto lineitem1 = make_unique<Scan>("lineitem");
+    IU* l_comment_15 = lineitem1->getIU("l_comment");
+    IU* l_shipmode_14 = lineitem1->getIU("l_shipmode");
+    IU* l_orderkey_0 = lineitem1->getIU("l_orderkey");
+    IU* l_partkey_1 = lineitem1->getIU("l_partkey");
+    IU* l_linestatus_9 = lineitem1->getIU("l_linestatus");
+    IU* l_suppkey_2 = lineitem1->getIU("l_suppkey");
+    IU* l_discount_6 = lineitem1->getIU("l_discount");
+    IU* l_linenumber_3 = lineitem1->getIU("l_linenumber");
+    IU* l_shipdate_10 = lineitem1->getIU("l_shipdate");
+    IU* l_extendedprice_5 = lineitem1->getIU("l_extendedprice");
+    IU* l_shipinstruct_13 = lineitem1->getIU("l_shipinstruct");
+    IU* l_tax_7 = lineitem1->getIU("l_tax");
+    IU* l_returnflag_8 = lineitem1->getIU("l_returnflag");
+    IU* l_commitdate_11 = lineitem1->getIU("l_commitdate");
+    IU* l_quantity_4 = lineitem1->getIU("l_quantity");
+    IU* l_receiptdate_12 = lineitem1->getIU("l_receiptdate");
+    auto expr2 = makeCallExp("std::greater_equal()", make_unique<IUExp>(l_shipdate_10), make_unique<ConstExp<int32_t>>(2449962));
+    auto map2 = make_unique<Map>(std::move(lineitem1), std::move(expr2), "computedIU0", Type::Bool);
+    IU* computedIU0 = map2->getIU("computedIU0");
+    auto selIu0 = make_unique<IUExp>(computedIU0);
+    auto sel4 = make_unique<Selection>(std::move(map2), make_unique<IUExp>(computedIU0));
+    auto expr3 = makeCallExp("std::less_equal()", make_unique<IUExp>(l_shipdate_10), make_unique<ConstExp<int32_t>>(2449991));
+    auto map3 = make_unique<Map>(std::move(sel4), std::move(expr3), "computedIU1", Type::Bool);
+    IU* computedIU1 = map3->getIU("computedIU1");
+    auto selIu1 = make_unique<IUExp>(computedIU1);
+    auto sel5 = make_unique<Selection>(std::move(map3), make_unique<IUExp>(computedIU1));
+    auto join2 = make_unique<InnerJoin>(std::move(sel5), std::move(part0), std::vector<IU*> { l_partkey_1 }, std::vector<IU*> { p_partkey_19 }, nullptr);
+    auto expr4 = make_unique<CaseExp<1>>(array<unique_ptr<Exp>, 1> { make_unique<LikeExp>(make_unique<IUExp>(p_type_23), "PROMO%") }, array<unique_ptr<Exp>, 1> { makeCallExp("std::multiplies()", make_unique<IUExp>(l_extendedprice_5), makeCallExp("std::minus()", make_unique<ConstExp<double>>(1.000000), make_unique<IUExp>(l_discount_6))) }, make_unique<ConstExp<double>>(0.000000), Type::Double);
+    auto map4 = make_unique<Map>(std::move(join2), std::move(expr4), "sum___31input", Type::Double);
+    IU* sum___31input = map4->getIU("sum___31input");
+    auto expr5 = makeCallExp("std::multiplies()", make_unique<IUExp>(l_extendedprice_5), makeCallExp("std::minus()", make_unique<ConstExp<double>>(1.000000), make_unique<IUExp>(l_discount_6)));
+    auto map5 = make_unique<Map>(std::move(map4), std::move(expr5), "sum___32input", Type::Double);
+    IU* sum___32input = map5->getIU("sum___32input");
+    auto gb3 = make_unique<GroupBy>(std::move(map5), IUSet());
+    gb3->addAggregate(make_unique<SumAggregate>("sum___31", sum___31input));
+    IU* sum___31 = gb3->getIU("sum___31");
+    gb3->addAggregate(make_unique<SumAggregate>("sum___32", sum___32input));
+    IU* sum___32 = gb3->getIU("sum___32");
+    auto expr6 = makeCallExp("std::divides()", makeCallExp("std::multiplies()", make_unique<ConstExp<double>>(100.000000), make_unique<IUExp>(sum___31)), make_unique<IUExp>(sum___32));
+    auto map6 = make_unique<Map>(std::move(gb3), std::move(expr6), "promo_revenue", Type::Double);
+    IU* promo_revenue = map6->getIU("promo_revenue");
+    produce(std::move(map6), std::vector<IU*> { promo_revenue }, std::vector<std::string> { "promo_revenue" }, make_unique<AssertTupleSink>(expectedValues), ubp);
+    return 0;
+}
