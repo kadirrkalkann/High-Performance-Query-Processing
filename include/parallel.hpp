@@ -6,7 +6,6 @@
 #include <atomic>
 #include <vector>
 #include <stdexcept>
-#include <vector>
 #include <memory>
 #include <cstddef>
 #include <cassert>
@@ -17,10 +16,6 @@
 #include <unordered_set>
 #include <chrono>
 #include <emmintrin.h> // for SSE2 instructions
-#include <tbb/enumerable_thread_specific.h>
-
-#include <thread>
-#include <vector>
 #include <deque>
 #include <mutex>
 #include <condition_variable>
@@ -329,9 +324,10 @@ class ParallelPartitionBuffer {
         }
     };
 
-    enumerable_thread_specific<LocalData> localData;
+    
     size_t allocSize;
     size_t tupleSize;
+    enumerable_thread_specific<LocalData> localData;
 
 public:
     ParallelPartitionBuffer(size_t alloc_size = 64 * 1024,
@@ -469,249 +465,7 @@ private:
 };
 
 
-// Non-temporal buffer implementations
-template <typename TupleFormat>
-struct alignas(64) NonTemporalBuffer {
-    union {
-        size_t bytes_used = sizeof(NonTemporalBuffer);
-        size_t count;
-    };
 
-    char* alloc(size_t size, size_t alignment = alignof(std::max_align_t)) {
-        assert(bytes_used >= sizeof(NonTemporalBuffer));
-        uintptr_t raw_addr = reinterpret_cast<uintptr_t>(this) + bytes_used;
-        uintptr_t aligned_addr = (raw_addr + alignment - 1) & ~(alignment - 1);
-        bytes_used = aligned_addr - reinterpret_cast<uintptr_t>(this) + size;
-        return reinterpret_cast<char*>(aligned_addr);
-    }
-
-    template<typename T>
-    void store_non_temporal(T* dest, const T& value) {
-        #if defined(__x86_64__) || defined(_M_X64)
-            if (__builtin_cpu_supports("avx2")) {
-                // Use AVX2 for 32-byte stores
-                __m256i data = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(&value));
-                _mm256_stream_si256(reinterpret_cast<__m256i*>(dest), data);
-            } else if (__builtin_cpu_supports("sse4.2")) {
-                // Use SSE for 16-byte stores
-                __m128i data = _mm_loadu_si128(reinterpret_cast<const __m128i*>(&value));
-                _mm_stream_si128(reinterpret_cast<__m128i*>(dest), data);
-            } else {
-                // Fallback to 8-byte stores
-                _mm_stream_si64(reinterpret_cast<long long*>(dest), *reinterpret_cast<const long long*>(&value));
-            }
-        #else
-            *dest = value;
-        #endif
-    }
-
-    void finalize(size_t tuple_size) {
-        assert(bytes_used >= sizeof(NonTemporalBuffer));
-        auto bytes = bytes_used - sizeof(NonTemporalBuffer);
-        assert(bytes % tuple_size == 0);
-        count = bytes / tuple_size;
-    }
-};
-
-template <typename TupleFormat>
-struct NonTemporalBufferDeleter {
-    void operator()(NonTemporalBuffer<TupleFormat>* ptr) const {
-        ptr->~NonTemporalBuffer<TupleFormat>();
-        ::operator delete(ptr, std::align_val_t(alignof(NonTemporalBuffer<TupleFormat>)));
-    }
-};
-
-template <typename TupleFormat>
-struct alignas(64) NonTemporalThreadLocalBuffer {
-    using value_type = TupleFormat;
-    using iterator = TupleFormat*;
-    using const_iterator = const TupleFormat*;
-    
-    size_t alloc_size, tuple_size;
-    std::unique_ptr<NonTemporalBuffer<TupleFormat>, NonTemporalBufferDeleter<TupleFormat>> current;
-    std::vector<std::unique_ptr<NonTemporalBuffer<TupleFormat>, NonTemporalBufferDeleter<TupleFormat>>> old_buffers;
-    size_t current_pos = 0;
-
-    NonTemporalThreadLocalBuffer(size_t alloc_size, size_t tuple_size)
-        : alloc_size(alloc_size), tuple_size(tuple_size) {
-        current = allocBuffer(alloc_size);
-    }
-
-    std::unique_ptr<NonTemporalBuffer<TupleFormat>, NonTemporalBufferDeleter<TupleFormat>> allocBuffer(size_t size) {
-        void* mem = ::operator new(sizeof(NonTemporalBuffer<TupleFormat>) + size, 
-                                 std::align_val_t(alignof(NonTemporalBuffer<TupleFormat>)));
-        auto* buf = new (mem) NonTemporalBuffer<TupleFormat>();
-        return std::unique_ptr<NonTemporalBuffer<TupleFormat>, NonTemporalBufferDeleter<TupleFormat>>(buf);
-    }
-
-    char* storeTuple() {
-        assert(current->bytes_used <= sizeof(NonTemporalBuffer<TupleFormat>) + alloc_size);
-        if (current->bytes_used + tuple_size > alloc_size + sizeof(NonTemporalBuffer<TupleFormat>)) [[unlikely]] {
-            current->finalize(tuple_size);
-            old_buffers.push_back(std::move(current));
-            current = allocBuffer(alloc_size *= 2);
-        }
-        return current->alloc(tuple_size, alignof(TupleFormat));
-    }
-
-    void storeTupleNonTemporal(const TupleFormat& tuple) {
-        assert(current->bytes_used <= sizeof(NonTemporalBuffer<TupleFormat>) + alloc_size);
-        if (current->bytes_used + tuple_size > alloc_size + sizeof(NonTemporalBuffer<TupleFormat>)) [[unlikely]] {
-            current->finalize(tuple_size);
-            old_buffers.push_back(std::move(current));
-            current = allocBuffer(alloc_size *= 2);
-        }
-        current->store_non_temporal(reinterpret_cast<TupleFormat*>(current->alloc(tuple_size, alignof(TupleFormat))), tuple);
-        current_pos++;
-    }
-
-    const TupleFormat& operator[](size_t index) const {
-        for (const auto& block : old_buffers) {
-            if (index < block->count) {
-                uintptr_t raw_addr = reinterpret_cast<uintptr_t>(block.get()) + sizeof(NonTemporalBuffer<TupleFormat>);
-                auto* tuples = reinterpret_cast<const TupleFormat*>(raw_addr);
-                return tuples[index];
-            }
-            index -= block->count;
-        }
-        throw std::out_of_range("NonTemporalThreadLocalBuffer::operator[] index out of bounds");
-    }
-
-    size_t getTupleCount() const {
-        size_t count = 0;
-        for (const auto& buffer : old_buffers)
-            count += buffer->count;
-        return count;
-    }
-
-    void finalize() {
-        if (current) {
-            current->finalize(tuple_size);
-            old_buffers.push_back(std::move(current));
-        }
-    }
-
-    const std::vector<std::unique_ptr<NonTemporalBuffer<TupleFormat>, NonTemporalBufferDeleter<TupleFormat>>>& buffers() const {
-        return old_buffers;
-    }
-};
-
-template <typename TupleFormat, size_t NumPartitions>
-class NonTemporalParallelPartitionBuffer {
-    using PartitionArray = std::vector<NonTemporalThreadLocalBuffer<TupleFormat>>;
-    size_t allocSize;
-    size_t tupleSize;
-    enumerable_thread_specific<PartitionArray> partitionedLocals;
-
-public:
-    NonTemporalParallelPartitionBuffer(size_t alloc_size = 64 * 1024, size_t tuple_size = sizeof(TupleFormat))
-        : allocSize(alloc_size), tupleSize(tuple_size),
-          partitionedLocals([this]() {
-              PartitionArray arr;
-              arr.reserve(NumPartitions); 
-              for (size_t i = 0; i < NumPartitions; ++i)
-                  arr.emplace_back(allocSize, tupleSize);
-              return arr;
-          }) {}
-
-    NonTemporalThreadLocalBuffer<TupleFormat>& local(size_t partitionId) {
-        return partitionedLocals.local()[partitionId];
-    }
-
-    void finalize() {
-        for (auto& arr : partitionedLocals)
-            for (auto& buffer : arr)
-                buffer.finalize();
-    }
-
-    auto begin() { return partitionedLocals.begin(); }
-    auto end() { return partitionedLocals.end(); }
-
-    template<typename Key, typename Value>
-    void evict_non_temporal(size_t partition_id, const Key& key, const Value& value) {
-        auto& buffer = local(partition_id);
-        buffer.storeTupleNonTemporal(std::make_pair(key, value));
-    }
-};
-
-template <typename Key, typename Value, size_t NumPartitions>
-class ParallelPartitionHashTable {
-private:
-    using HashTable = std::unordered_map<Key, Value>;
-    using PartitionArray = std::array<HashTable, NumPartitions>;
-    enumerable_thread_specific<PartitionArray> partitioned_locals;
-
-public:
-    ParallelPartitionHashTable() 
-        : partitioned_locals([]() {
-            PartitionArray arr;
-            // Reserve space in each partition's hash table
-            for (auto& partition : arr) {
-                partition.reserve(1024);  // Initial capacity
-            }
-            return arr;
-        }) {}
-
-    // Non-const version for modification
-    HashTable& local(size_t partitionId) {
-        return partitioned_locals.local()[partitionId];
-    }
-
-    // Const version for read-only access
-    const HashTable& local(size_t partitionId) const {
-        return partitioned_locals.local()[partitionId];
-    }
-
-    void evict(size_t partitionId, const Key& key, const Value& value) {
-        auto& table = local(partitionId);
-        table[key] = value;
-    }
-
-    void evict_batch(size_t partitionId, const std::vector<std::pair<Key, Value>>& entries) {
-        auto& table = local(partitionId);
-        for (const auto& [key, value] : entries) {
-            table[key] = value;
-        }
-    }
-
-    // Non-const version for modification
-    std::vector<std::pair<Key, Value>> get_partition_values(size_t partitionId) {
-        std::vector<std::pair<Key, Value>> result;
-        const auto& table = local(partitionId);
-        result.reserve(table.size());
-        for (const auto& [key, value] : table) {
-            result.emplace_back(key, value);
-        }
-        return result;
-    }
-
-    // Const version for read-only access
-    std::vector<std::pair<Key, Value>> get_partition_values(size_t partitionId) const {
-        std::vector<std::pair<Key, Value>> result;
-        const auto& table = local(partitionId);
-        result.reserve(table.size());
-        for (const auto& [key, value] : table) {
-            result.emplace_back(key, value);
-        }
-        return result;
-    }
-
-    void clear_partition(size_t partitionId) {
-        local(partitionId).clear();
-    }
-
-    size_t get_partition_size(size_t partitionId) const {
-        return local(partitionId).size();
-    }
-
-    size_t get_total_size() const {
-        size_t total = 0;
-        for (size_t i = 0; i < NumPartitions; ++i) {
-            total += get_partition_size(i);
-        }
-        return total;
-    }
-};
 
 
 
