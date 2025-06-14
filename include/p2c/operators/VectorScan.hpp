@@ -37,16 +37,19 @@ struct VectorScan : public Operator {
     
     void produce(const IUSet& required, ConsumerFn consume, MorselInitFn init) override {
 
+        
+
         auto globalStringBuffer = genVar("globalStringBuffer");
-        fmt::print(" enumerable_thread_specific<std::vector<char>> {}([&]() {{\n",
-             globalStringBuffer);
-        fmt::print("    return std::vector<char> ();\n");
-        fmt::print("}});\n");
+
+        fmt::print("ParallelTupleBuffer<std::tuple<char>> {};\n",
+        globalStringBuffer);
 
 
 
         genBlock(fmt::format("parallel_for(BlockedRange{{0, db.num_rowgroups(\"{}\")}}, [&](BlockedRange rowgroups)", relName), [&] {
-             fmt::print("auto& localStringBuffer= {}.local();\n", globalStringBuffer);
+             
+
+              fmt::print("auto& localStringBuffer = {}.local();\n", globalStringBuffer);
         
         fmt::print("PQLScan scan(db, \"{}\");\n", relName);
         init();  // downstream init
@@ -56,15 +59,12 @@ struct VectorScan : public Operator {
             for (IU* iu : required) {
 
                 std::string type = tname(iu->type);
-                    if (type == "std::string_view") {
-                          fmt::print("auto col_{} = scan.get_column_chunk<std::string>(rgid, {});\n",
-                        iu->varname, getColumnIndexExpr(*iu));
-                    }
+                   
 
-                    else {
+                   
                       fmt::print("auto col_{} = scan.get_column_chunk<{}>(rgid, {});\n",
                         iu->varname, tname(iu->type), getColumnIndexExpr(*iu));
-                    }
+                    
                 
             }
 
@@ -83,18 +83,16 @@ struct VectorScan : public Operator {
                     std::string type = tname(iu->type);
                     if (type == "std::string_view") {
                          auto original = genVar("original");
-                         auto offset = genVar("offset");
+                         auto stable_ptr = genVar("stable_ptr");
 
 
                         
                         
 
                         fmt::print("std::string_view {} = col_{}[i];\n", original, iu->varname);
-                        fmt::print("size_t {} = localStringBuffer.size();\n", offset);
-                        fmt::print("localStringBuffer.insert(localStringBuffer.end(), {}.begin(), {}.end());\n", original, original);
-                        fmt::print("std::string_view {}(localStringBuffer.data() + {}, {}.size());\n", iu->varname, offset, original);
-                         fmt::print("std::string debug_copy = std::string({});\n",  iu->varname);
-                         fmt::print("std::cout << debug_copy << \"\\n\";\n");
+                         fmt::print("char* {} = localStringBuffer.storeBytes({}.size());\n",stable_ptr, original);
+                         fmt::print("std::memcpy({}, {}.data(), {}.size());\n",stable_ptr, original, original);
+                         fmt::print("std::string_view {}({}, {}.size());\n", iu->varname, stable_ptr, original);
                         
                     }
 
@@ -108,6 +106,10 @@ struct VectorScan : public Operator {
         });
     });
     fmt::print(");\n");  // end of parallel_for
+    fmt::print("{}.finalize();\n", globalStringBuffer);
+
+   
+
     }
 
      IU* getIU(const std::string& attName) {
