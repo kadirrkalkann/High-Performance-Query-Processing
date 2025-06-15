@@ -33,14 +33,18 @@ public:
                     col_defs[colname] = std::make_pair(p2c::Type::Undefined, static_cast<int>(i));
                 }
 
-                if (tablename == "lineitem") {
-                    lineitem.tupleCount = 0;
-                    auto* file = table_files[tablename].data();  // Access the underlying PQLiteFile*
-                    auto& footer = file->getFooter();
+                size_t tupleCount = 0;
+                for (size_t i = 0; i < footer.row_group_count(); ++i)
+                    tupleCount += file->getRowGroup(i).row_count();
 
-                    for (size_t i = 0; i < footer.row_group_count(); ++i)
-                        lineitem.tupleCount += file->getRowGroup(i).row_count();
-                }
+                if (tablename == "lineitem") lineitem.tupleCount = tupleCount;
+                else if (tablename == "orders") orders.tupleCount = tupleCount;
+                else if (tablename == "customer") customer.tupleCount = tupleCount;
+                else if (tablename == "supplier") supplier.tupleCount = tupleCount;
+                else if (tablename == "part") part.tupleCount = tupleCount;
+                else if (tablename == "partsupp") partsupp.tupleCount = tupleCount;
+                else if (tablename == "nation") nation.tupleCount = tupleCount;
+                else if (tablename == "region") region.tupleCount = tupleCount;
             }
         }
     }
@@ -84,9 +88,9 @@ public:
     /// some of the provided code uses lineitem to estimate the scale factor
     // TODO update this value during constructor
     //6001215 is a reference baseline for scale factor 1.
-    struct {
-        size_t tupleCount = 6001215;
-    } lineitem;
+    // Structs for each table with tupleCount field
+    struct { size_t tupleCount = 0; } 
+        customer, lineitem, nation, orders, part, partsupp, region, supplier;
 
     pqlite::PQLiteFile& get_table(const std::string& table) const {
         return *table_files.at(table).data();  // Get pointer and dereference
