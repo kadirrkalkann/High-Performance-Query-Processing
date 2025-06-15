@@ -84,58 +84,70 @@ struct InnerJoin : public HashJoin {
           // Finalize tuple buffer
         fmt::print("{}.finalize();\n", tupleBufVar);
 
-        auto entrypointersVec = genVar("entrypointersVec");
-        fmt::print("std::vector<{}*> {};\n", HashEntry,entrypointersVec);
+        fmt::print("// spread threadlocalbuffers to available threads \n");
+        
+        auto table_size = genVar("table_size");
+        fmt::print("size_t {} = std::bit_ceil({}.getTupleCount());\n",table_size, tupleBufVar);
+        
+        fmt::print("std::vector<std::atomic<{}*>> {}( {});\n", HashEntry, ht.varname,table_size);
+        genBlock(fmt::format("for (auto& buf : {})", tupleBufVar), [&]() {
+        genBlock(fmt::format("parallel_for(BlockedRange{{0, buf.getTupleCount()}}, [&](BlockedRange r)"), [&]() {
 
-        genBlock(fmt::format("for (const auto& threadBuffer : {})", tupleBufVar), [&]() {
-            genBlock("for (const auto& buf : threadBuffer.buffers())", [&]() {
-                fmt::print("const hpqp::Buffer<{}>* buffer = buf.get();\n", HashEntry);
-                fmt::print("{}* entries = reinterpret_cast<{}*>(const_cast<hpqp::Buffer<{}>*>(buffer) + 1);\n",
-                        HashEntry, HashEntry, HashEntry);
-                genBlock("for (size_t i = 0; i < buffer->count; ++i)", [&]() {
-                    fmt::print("{}.push_back(&entries[i]);\n",entrypointersVec );
-                });
-            });
-        });
-
-
-       
-        fmt::print("std::vector<std::atomic<{}*>> {}(1 << 20);\n", HashEntry, ht.varname);
-
-
-        genBlock(fmt::format("parallel_for(BlockedRange{{0, {}.size()}}, [&](BlockedRange r)", entrypointersVec), [&]() {
             genBlock("for (size_t i = r.begin; i < r.end; ++i)", [&]() {
-                fmt::print("{}* current = {}[i];\n", HashEntry, entrypointersVec);
+           
+                    fmt::print("{}* current = const_cast<{}*>(&buf[i]);\n", HashEntry,HashEntry);
+                    fmt::print("// Hash key from the tuple\n");
 
-                fmt::print("// Hash key from the tuple\n");
-
+                       // hash parameters
                 for (unsigned i = 0; i < leftKeyIUs.size(); i++) {
                     IU* iu = leftKeyIUs[i];
-                    provideIU(iu, fmt::format("std::get<{}>(current->data)", i));
+                    std::string type = tname(iu->type);  // e.g., "int64_t", "std::string_view", "char"
+
+                    if (type == "std::string_view") {
+                        fmt::print("std::string tmp{}(get<{}>(current->data));\n", i, i);
+                        fmt::print("auto h{} = murmur::murmurHash(tmp{}.data(), tmp{}.size());\n", i, i, i);
+                    }
+                    
+                    else {
+                        fmt::print("auto h{} = murmur::hash64bit(get<{}>(current->data));\n", i, i);
+                    }
                 }
-
+                // Emit the combined hash using p2c::combineHashes
+                std::vector<std::string> hashNames;
+                for (unsigned i = 0; i < leftKeyIUs.size(); i++) {
+                    hashNames.push_back(fmt::format("h{}", i));
+                }
+                if (hashNames.empty()) {
+                    fmt::print("size_t hash = 0x517cc1b727220a95ul;\n");  // fallback constant seed
+                } else {
+                    fmt::print("size_t hash = p2c::combineHashes({});\n", fmt::join(hashNames, ", "));
+                }
                 
+                
+                
+                fmt::print("size_t bucket = hash & ({} - 1);\n", table_size);
 
-                fmt::print("auto keyinner = std::make_tuple({});\n", formatVarnames(leftKeyIUs));
 
+                    
 
-
-                fmt::print("size_t bucket = std::hash<std::tuple<{}>>()({}) % (1 << 20);\n",
-                       formatTypes(leftKeyIUs), "keyinner");
-
-                fmt::print("// Atomic CAS loop\n");
-                fmt::print("{}* oldPointer;\n", HashEntry);
-                genBlock("do", [&]() {
-                    fmt::print("oldPointer = {}[bucket].load(std::memory_order_relaxed);\n", ht.varname);
-                    fmt::print("current->next.store(oldPointer, std::memory_order_relaxed);\n");
+                    fmt::print("// Atomic CAS loop\n");
+                    fmt::print("{}* oldPointer;\n", HashEntry);
+                    genBlock("do", [&]() {
+                        fmt::print("oldPointer = {}[bucket].load(std::memory_order_relaxed);\n", ht.varname);
+                        fmt::print("current->next.store(oldPointer, std::memory_order_relaxed);\n");
+                    });
+                    fmt::print("while (!{}[bucket].compare_exchange_strong(\n", ht.varname);
+                    fmt::print("    oldPointer, current,\n");
+                    fmt::print("    std::memory_order_release,\n");
+                    fmt::print("    std::memory_order_relaxed));\n");
                 });
-                fmt::print("while (!{}[bucket].compare_exchange_strong(\n", ht.varname);
-                fmt::print("    oldPointer, current,\n");
-                fmt::print("    std::memory_order_release,\n");
-                fmt::print("    std::memory_order_relaxed));\n");
-            });
+            
+
+
         });
-        fmt::print(");\n");
+        fmt::print(");\n");  // <-- Properly closes parallel_for_threadbuffers(...)
+    });
+        
 
 
 
@@ -146,11 +158,35 @@ struct InnerJoin : public HashJoin {
        // Right side probing
         right->produce(rightRequiredIUs, [&]() {
 
-            fmt::print("auto probeinnerkey = std::make_tuple({});\n", formatVarnames(rightKeyIUs));
+           
+
+                   // hash parameters
+                for (unsigned i = 0; i < rightKeyIUs.size(); i++) {
+                    IU* iu = rightKeyIUs[i];
+                    std::string type = tname(iu->type);  // e.g., "int64_t", "std::string_view", "char"
+                    std::string name = iu->varname;
+
+                    if (type == "std::string_view") {
+                        fmt::print("std::string tmp{}({});\n", i, name);
+                        fmt::print("auto h{} = murmur::murmurHash(tmp{}.data(), tmp{}.size());\n", i, i, i);
+                    }  else {
+                        fmt::print("auto h{} = murmur::hash64bit({});\n", i, name);
+                    }
+                }
+                // Emit the combined hash using p2c::combineHashes
+                std::vector<std::string> hashNames;
+                for (unsigned i = 0; i < rightKeyIUs.size(); i++) {
+                    hashNames.push_back(fmt::format("h{}", i));
+                }
+                if (hashNames.empty()) {
+                    fmt::print("size_t hash = 0x517cc1b727220a95ul;\n");  // fallback constant seed
+                } else {
+                    fmt::print("size_t hash = p2c::combineHashes({});\n", fmt::join(hashNames, ", "));
+                }
+                    
             
             
-            fmt::print("size_t pos_inner_probe = std::hash<std::tuple<{}>>()({}) % (1 << 20);\n",
-                formatTypes(rightKeyIUs), "probeinnerkey");
+            fmt::print("size_t pos_inner_probe = hash & ({} - 1);\n", table_size);
     
             genBlock(fmt::format("for (auto* entryprobe = {}[pos_inner_probe].load(); entryprobe != nullptr; entryprobe = entryprobe->next.load())", ht.varname), [&]() {
                 

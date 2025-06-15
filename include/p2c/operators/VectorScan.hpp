@@ -1,9 +1,12 @@
 #pragma once
 #include <string>
 #include <vector>
+#include <variant>
+#include <memory>
 
 #include "Operator.hpp"
 #include "tpch.hpp"
+#include "predicate.hpp"
 
 namespace p2c {
 
@@ -24,7 +27,6 @@ struct VisitOperand {
     }
     return fmt::format("pred::ConstVal{{ Type::{}, &{} }}", TYPE_ENUM_NAMES[(int)type], constVar);
   }
-
 };
 
 struct TablePredicateExp;
@@ -98,11 +100,14 @@ inline Cmp operator>=(const Op& lhs, const Op& rhs) { return Cmp{pred::Kind::Gre
 // clang-format on
 
 // table scan operator
+
 struct VectorScan : public Operator {
     // IU storage for all available attributes
     std::vector<IU> attributes;
     // relation name
     std::string relName;
+    // Predicates to evaluate
+    std::vector<std::unique_ptr<TablePredicateExp>> predicates;
 
     // constructor
     explicit VectorScan(const std::string& relName) : relName(relName) {
@@ -113,6 +118,11 @@ struct VectorScan : public Operator {
         // create IUs for all available attributes
         attributes.reserve(rel.size());
         for (auto& att : rel) attributes.emplace_back(IU{att.first, att.second});
+    }
+
+    // Add a predicate to evaluate
+    void addPredicate(std::unique_ptr<TablePredicateExp> pred) {
+        predicates.push_back(std::move(pred));
     }
 
     // destructor
@@ -126,29 +136,80 @@ struct VectorScan : public Operator {
     
     
     void produce(const IUSet& required, ConsumerFn consume, MorselInitFn init) override {
+
+        
+
+        auto globalStringBuffer = genVar("globalStringBuffer");
+
+        fmt::print("ParallelTupleBuffer<std::tuple<char>> {};\n",
+        globalStringBuffer);
+
+
+
         genBlock(fmt::format("parallel_for(BlockedRange{{0, db.num_rowgroups(\"{}\")}}, [&](BlockedRange rowgroups)", relName), [&] {
+             
+
+              fmt::print("auto& localStringBuffer = {}.local();\n", globalStringBuffer);
+        
         fmt::print("PQLScan scan(db, \"{}\");\n", relName);
         init();  // downstream init
 
         genBlock("for (size_t rgid = rowgroups.begin; rgid < rowgroups.end; ++rgid)", [&] {
             // Load columns
             for (IU* iu : required) {
-                fmt::print("auto col_{} = scan.get_column_chunk<{}>(rgid, {});\n",
+
+                std::string type = tname(iu->type);
+                   
+
+                   
+                      fmt::print("auto col_{} = scan.get_column_chunk<{}>(rgid, {});\n",
                         iu->varname, tname(iu->type), getColumnIndexExpr(*iu));
+                    
+                
             }
 
             fmt::print("size_t rowCount = scan.rows_in_rowgroup(rgid);\n");
 
             // Loop over rows in the row group
             genBlock("for (size_t i = 0; i < rowCount; ++i)", [&] {
+
+
+               
+
+
+
                 for (IU* iu : required) {
-                    provideIU(iu, fmt::format("col_{}[i]", iu->varname));
+
+                    std::string type = tname(iu->type);
+                    if (type == "std::string_view") {
+                         auto original = genVar("original");
+                         auto stable_ptr = genVar("stable_ptr");
+
+
+                        
+                        
+
+                        fmt::print("std::string_view {} = col_{}[i];\n", original, iu->varname);
+                         fmt::print("char* {} = localStringBuffer.storeBytes({}.size());\n",stable_ptr, original);
+                         fmt::print("std::memcpy({}, {}.data(), {}.size());\n",stable_ptr, original, original);
+                         fmt::print("std::string_view {}({}, {}.size());\n", iu->varname, stable_ptr, original);
+                        
+                    }
+
+                    else {
+                       provideIU(iu, fmt::format("col_{}[i]", iu->varname));
+                    }
+                    
                 }
                 consume();  // downstream consume
             });
         });
     });
     fmt::print(");\n");  // end of parallel_for
+    fmt::print("{}.finalize();\n", globalStringBuffer);
+
+   
+
     }
 
      IU* getIU(const std::string& attName) {

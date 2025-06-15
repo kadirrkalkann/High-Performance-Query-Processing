@@ -6,31 +6,56 @@
 #include <atomic>
 #include <vector>
 #include <stdexcept>
-#include <vector>
 #include <memory>
 #include <cstddef>
 #include <cassert>
 #include <array>
+#include <cmath>
+#include <cstdint>
+#include <limits>
+#include <unordered_set>
+#include <chrono>
+#include <emmintrin.h> // for SSE2 instructions
+#include <deque>
+#include <mutex>
+#include <condition_variable>
+#include <functional>
+#include <atomic>
+#include <random>
+#include <optional>
+#include <algorithm>
+
 
 namespace hpqp {
 
+   
+
+
 struct BlockedRange {
-  size_t begin;  // inclusive
-  size_t end;    // exclusive
+    size_t begin, end;
 };
+
+
+
+
+
 
 void parallel_for( BlockedRange range, const std::function<void(BlockedRange)>& cb) {
 
     size_t threads = std::thread::hardware_concurrency(); //number of hardware threads.
     if (threads == 0) threads = 4; // fallback
-    
-    const size_t morsel_size = 100000;  // one morsel size
+    //size_t threads=16;
+    size_t total = range.end - range.begin;
+    size_t morsel_size = std::max<size_t>(1, total / (threads * 3)); //  //  around 3 morsels per thread (so threads can steal)
+
     std::atomic<size_t> next(range.begin);
 
     std::vector<std::thread> workers;
+    
 
     for (size_t t = 0; t < threads; ++t) {
         workers.emplace_back([&, t]() {
+           
             while (true) {
                 size_t start = next.fetch_add(morsel_size);
                 if (start >= range.end) // completed
@@ -48,6 +73,46 @@ void parallel_for( BlockedRange range, const std::function<void(BlockedRange)>& 
     // Add this to make sure everything is visible globally:
     std::atomic_thread_fence(std::memory_order_seq_cst);
 }
+
+
+void parallel_for_phase_1( BlockedRange range, const std::function<void(BlockedRange)>& cb) {
+
+    //size_t threads = std::thread::hardware_concurrency(); //number of hardware threads.
+    //if (threads == 0) threads = 4; // fallback
+    size_t threads=16;
+    size_t total = range.end - range.begin;
+    size_t morsel_size = std::max<size_t>(1, total / (threads * 3)); //  //  around 3 morsels per thread (so threads can steal)
+
+    std::atomic<size_t> next(range.begin);
+
+    std::vector<std::thread> workers;
+    
+
+    for (size_t t = 0; t < threads; ++t) {
+        workers.emplace_back([&, t]() {
+           
+            while (true) {
+                size_t start = next.fetch_add(morsel_size);
+                if (start >= range.end) // completed
+                    break;
+
+                size_t end = std::min(start + morsel_size, range.end);
+                cb(BlockedRange{start, end});
+            }
+        });
+    }
+
+    for (auto& thread : workers)
+        thread.join();
+
+    // Add this to make sure everything is visible globally:
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+}
+
+
+
+
+
 
 
 // for localbuffer t is : ThreadLocalBuffer<TupleFormat>, [thread-1-id] = ThreadLocalBuffer<tuple<int32_t, std::string_view>>,
@@ -158,6 +223,14 @@ struct ThreadLocalBuffer {
         }
         return current->alloc(tuple_size, alignof(TupleFormat));
     }
+     char* storeBytes(size_t len) {
+        if (current->bytes_used + len > alloc_size + sizeof(Buffer<char>)) {
+            current->finalize(1);  // tuple_size doesn't matter here
+            old_buffers.push_back(std::move(current));
+            current = allocBuffer(alloc_size *= 2);
+        }
+        return current->alloc(len, alignof(char));
+    }
 
     void finalize() { //Finalizes the last in-use buffer and moves it into the list of old buffers.
         if (current) {
@@ -176,6 +249,27 @@ struct ThreadLocalBuffer {
         count += buffer->count;
     return count;   
     }
+
+    const TupleFormat& operator[](size_t index) const {
+    for (const auto& block : old_buffers) {
+        if (index < block->count) {
+            // Compute raw base address just after the Buffer header
+            uintptr_t raw_addr = reinterpret_cast<uintptr_t>(block.get()) + sizeof(Buffer<TupleFormat>);
+            
+            // Cast safely after alignment
+            auto* tuples = reinterpret_cast<const TupleFormat*>(raw_addr);
+
+            return tuples[index];
+        }
+        index -= block->count;
+    }
+    throw std::out_of_range("ThreadLocalBuffer::operator[] index out of bounds");
+}
+
+
+   
+   
+
 };
 
 
@@ -209,6 +303,14 @@ public:
         total += threadBuffer.getTupleCount();
     return total;
 }
+ size_t getBufferCount() const {
+    auto& nonConstLocals = const_cast<decltype(locals)&>(locals);
+    size_t count = 0;
+    for (auto it = nonConstLocals.begin(); it != nonConstLocals.end(); ++it) {
+        ++count;
+    }
+    return count;
+}
 
 
 };
@@ -216,123 +318,99 @@ public:
 
 
 
+template <typename TupleFormat, typename HashKey, typename HashValue, size_t NumPartitions>
+class ParallelPartitionBuffer {
+    struct LocalData {
+        std::unordered_map<HashKey, HashValue> localHashTable;
+        std::vector<ThreadLocalBuffer<TupleFormat>> partitionBuffers;
 
-
-
-// Fixed-size local hash table designed for L1 cache
-
-template <typename Key, typename Value, size_t Capacity = 1024>
-struct LocalHashTable {
-    struct Entry {
-        Key key;
-        Value value;
-        bool valid = false;
+        LocalData(size_t allocSize, size_t tupleSize) {
+            partitionBuffers.reserve(NumPartitions);
+            for (size_t i = 0; i < NumPartitions; ++i) {
+                partitionBuffers.emplace_back(allocSize, tupleSize);
+            }
+        }
     };
 
-    std::array<Entry, Capacity> entries;
-    size_t entryCount = 0;
-
-    std::function<size_t(const Key&)> hasher = std::hash<Key>{};
-    std::function<bool(const Key&, const Key&)> key_equal = std::equal_to<Key>{};
-
-    void insert(const Key& k, const Value& v) {
-        size_t pos = hasher(k) % Capacity;
-        for (size_t i = 0; i < Capacity; ++i) {
-            size_t idx = (pos + i) % Capacity;
-            Entry& e = entries[idx];
-
-            if (!e.valid) {
-                e.key = k;
-                e.value = v;
-                e.valid = true;
-                ++entryCount;
-                return;
-            }
-
-            if (key_equal(e.key, k)) {
-                e.value = v;
-                return;
-            }
-        }
-        // Table full — must be evicted externally
-    }
-
-    Value* find(const Key& k) {
-        size_t pos = hasher(k) % Capacity;
-        for (size_t i = 0; i < Capacity; ++i) {
-            size_t idx = (pos + i) % Capacity;
-            Entry& e = entries[idx];
-
-            if (!e.valid)
-                return nullptr;
-
-            if (key_equal(e.key, k))
-                return &e.value;
-        }
-        return nullptr;
-    }
-
-    bool isFull() const {
-        return entryCount >= Capacity;
-    }
-
-    template <typename EmitFn>
-    void evict_to(EmitFn emit_fn) {
-        for (auto& e : entries) {
-            if (e.valid) {
-                emit_fn(e.key, e.value);
-                e.valid = false;
-            }
-        }
-        entryCount = 0;
-    }
-
-    void clear() {
-        for (auto& e : entries)
-            e.valid = false;
-        entryCount = 0;
-    }
-};
-
-
-
-
-// Parallel partitioned tuple buffer
-// Each thread holds N partitions (N ThreadLocalBuffers)
-// After finalize(), each partition id can be accessed across all threads
-
-template <typename TupleFormat, size_t NumPartitions = 1024>
-class ParallelPartitionBuffer {
-    using PartitionArray = std::vector<ThreadLocalBuffer<TupleFormat>>;
-
-   
-
+    
     size_t allocSize;
     size_t tupleSize;
-    enumerable_thread_specific<PartitionArray> partitionedLocals;
+    enumerable_thread_specific<LocalData> localData;
+
 public:
-    ParallelPartitionBuffer(size_t alloc_size = 64 * 1024, size_t tuple_size = sizeof(TupleFormat))
+    ParallelPartitionBuffer(size_t alloc_size = 64 * 1024,
+                            size_t tuple_size = sizeof(TupleFormat))
         : allocSize(alloc_size), tupleSize(tuple_size),
-          partitionedLocals([=]() {
-              PartitionArray arr;
-              arr.reserve(NumPartitions); // optional, for performance
-              for (size_t i = 0; i < NumPartitions; ++i)
-                  arr.emplace_back(alloc_size, tuple_size); // Construct each with args
-              return arr;
-          }) {}
+          localData([=]() { return LocalData(alloc_size, tuple_size); }) {}
 
-    ThreadLocalBuffer<TupleFormat>& local(size_t partitionId) {
-        return partitionedLocals.local()[partitionId];
+    // Accessors
+    auto& local() { return localData.local(); }
+    auto begin() { return localData.begin(); }
+    auto end()   { return localData.end(); }
+
+    auto begin() const { return localData.begin(); }
+    auto end()   const { return localData.end(); }
+
+    // Access partition buffer by partitionId
+    ThreadLocalBuffer<TupleFormat>& getPartitionBuffer(size_t partitionId) {
+        return localData.local().partitionBuffers[partitionId];
     }
 
+    // Finalize buffers
     void finalize() {
-        for (auto& arr : partitionedLocals)
-            for (auto& buf : arr)
+        for (auto& local : localData) {
+            for (auto& buf : local.partitionBuffers) {
                 buf.finalize();
+            }
+        }
+        std::atomic_thread_fence(std::memory_order_seq_cst);
     }
 
-    auto begin() { return partitionedLocals.begin(); }
-    auto end() { return partitionedLocals.end(); }
+    size_t getTotalTupleCount() const {
+        size_t total = 0;
+        for (const auto& local : localData) {
+            for (const auto& buf : local.partitionBuffers) {
+                total += buf.getTupleCount();
+            }
+        }
+        return total;
+    }
+
+    template <typename Tuple>
+    size_t hashKeyGeneric(const Tuple& key) {
+        if constexpr (std::tuple_size_v<Tuple> == 0) {
+            return 0x517cc1b727220a95ul; // fallback for empty tuple
+        } else {
+            size_t hash = 0;
+            std::apply([&](const auto&... elems) {
+                ((hash = p2c::combineHashes(hash, 
+                    [&]() {
+                        if constexpr (std::is_same_v<std::decay_t<decltype(elems)>, std::string_view>) {
+                            return murmur::murmurHash(elems.data(), elems.size());
+                        } else {
+                            return murmur::hash64bit(elems);
+                        }
+                    }()
+                )), ...);
+            }, key);
+            return hash;
+        }
+    }
+
+
+    void flush() {
+        for (auto& local : localData) {
+            for (const auto& [key, value] : local.localHashTable) {
+                size_t hash = hashKeyGeneric(key);
+                size_t partitionId = hash & (NumPartitions - 1);
+
+                auto* slot = local.partitionBuffers[partitionId].storeTuple();
+                new (slot) TupleFormat{key, value};  // Adjust if TupleFormat differs
+            }
+            local.localHashTable.clear();
+        }
+    }
+
 
     
 };
@@ -345,10 +423,61 @@ public:
 
 
 
+class HyperLogLog {
+    static constexpr uint8_t precision = 12; // 2^12 = 4096 registers
+    static constexpr size_t num_registers = 1 << precision;
+    std::array<uint8_t, num_registers> registers{};
+
+public:
+    void add(uint64_t hash) {
+        // Extract top `precision` bits for index
+        uint32_t index = hash >> (64 - precision);
+
+        // Use remaining bits for rank estimation
+        uint64_t remaining = hash << precision;
+
+        // Make sure we don't call clzll on 0
+        uint8_t rank = remaining ? leading_zeroes(remaining) + 1 : 1;
+
+        // Update register with maximum observed rank
+        registers[index] = std::max(registers[index], rank);
+    }
+
+    size_t estimate() const {
+        double alphaMM = 0.7213 / (1 + 1.079 / num_registers) * num_registers * num_registers;
+        double sum = 0.0;
+        for (uint8_t reg : registers) {
+            sum += 1.0 / (1ULL << reg);
+        }
+        double estimate = alphaMM / sum;
+
+        // Apply small-range correction if needed
+        size_t zeros = std::count(registers.begin(), registers.end(), 0);
+        if (estimate <= 2.5 * num_registers && zeros != 0) {
+            estimate = num_registers * std::log(static_cast<double>(num_registers) / zeros);
+        }
+
+        return static_cast<size_t>(estimate);
+    }
+
+    void merge(const HyperLogLog& other) {
+        for (size_t i = 0; i < num_registers; ++i) {
+            registers[i] = std::max(registers[i], other.registers[i]);
+        }
+    }
+
+private:
+    static uint8_t leading_zeroes(uint64_t x) {
+        return static_cast<uint8_t>(__builtin_clzll(x)); // x is never 0 here
+    }
+};
+
+
+
+
 
 
 
 
 
 }  // namespace hpqp
-
