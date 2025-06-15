@@ -176,7 +176,7 @@ struct GroupBy : public Operator {
     auto hll = genVar("hll");
         
      auto localHTCapacity = genVar("localHTCapacity");
-    fmt::print("constexpr size_t {} = 1024;\n",localHTCapacity);  
+    fmt::print("constexpr size_t {} = 2048;\n",localHTCapacity);  
     fmt::print("constexpr size_t {} = 64;\n",num_partitions);  
     fmt::print("HyperLogLog {};\n",hll);
 
@@ -235,9 +235,6 @@ struct GroupBy : public Operator {
 
    
 
-    // Generate the TupleType using formatTypes(orderedIUs)
-     auto TupleTypeGroupBy = genVar("TupleTypeGroupBy");
-    fmt::print("using {} = std::tuple<{}>;\n",TupleTypeGroupBy, formatTypes(orderedIUs));
 
   
     /*auto start_time = genVar("start_time");
@@ -364,7 +361,6 @@ struct GroupBy : public Operator {
 
                     
                         std::vector<std::string> initValues;
-                        unsigned tupleOffset = groupKeyIUs.size();
 
                         for (unsigned i = 0; i < aggs.size(); ++i) {
                             auto& agg = aggs[i];
@@ -449,33 +445,18 @@ struct GroupBy : public Operator {
     fmt::print("{}.finalize();\n", parallelpartitionbuffer);
 
 
-
-    
-    //auto unordered_set = genVar("unordered_set");   
-    //fmt::print("std::array<std::unordered_set<std::tuple<{}> >,{} >{};\n",formatTypes(groupKeyIUs.v),num_partitions, unordered_set);
-
-    
     
 
 
-    
-       
-        // Finalize materialization
-       
 
-
-       /* auto elapsed1 = genVar("elapsed1");
-        fmt::print("std::chrono::duration<double> {} =  std::chrono::high_resolution_clock::now() - {};\n",elapsed1, start_time);
-        //fmt::print("std::cout << \"GroupBy first took \" << {}.count() << \" seconds\" << std::endl;\n",elapsed1);*/
-
-        
-
+  
 
          
         
         
         
-        
+         auto capacity = genVar("capacity");
+            fmt::print("size_t {} = 0;\n",capacity);
         
         
        
@@ -503,8 +484,7 @@ struct GroupBy : public Operator {
                    
 
 
-                    auto estimated_cardinalities = genVar("estimated_cardinalities");
-                    fmt::print(" std::vector<size_t> {}({});\n",estimated_cardinalities,num_partitions);
+                  
 
                     
 
@@ -513,67 +493,23 @@ struct GroupBy : public Operator {
                             genBlock(fmt::format("for (size_t pid = 0; pid < {}; ++pid)", num_partitions), [&]() {
 
 
-                                    fmt::print(" {}[pid] = std::bit_ceil({}[pid].estimate());\n",estimated_cardinalities,mergedHLLs);
+                                    fmt::print(" {} += std::bit_ceil({}[pid].estimate());\n",capacity,mergedHLLs);
                                     
 
                         
                         });
 
-
-                        auto total_table_size = genVar("total_table_size");
-                         fmt::print("size_t {} = 0;\n",total_table_size);
-                        genBlock(fmt::format("for (size_t pid = 0; pid < {}; ++pid)", num_partitions), [&]() {
-
-                            //fmt::print("std::cout << \"estimated_cardinality = \" << {}[pid] << \" pid = \" << pid  <<  std::endl;\n", estimated_cardinalities);
-
-                                  
-                               
+                        fmt::print("std::cout << \"[insert] capacity = \" << {} << std::endl;\n",capacity);
 
 
-                                    fmt::print("{} += {}[pid];\n",total_table_size,estimated_cardinalities);
-                                    
-
-                        
-                        });
-
+                       
 
                        
                     
 
 
-
-
-                    
-                    
-
-
-
-       
-       
-
-
-
             
-            
-
-
-
-
-              // 2. Create global hash table
-        // This is the hash table that will be used to store the final results
-            
-            
-            
-            auto no_distinct_keysin_p0 = genVar("no_distinct_keysin_p0");
-            fmt::print(" size_t {} = 0;\n",no_distinct_keysin_p0);
-
-            //fmt::print(" size_t {} = *std::max_element({}.begin(), {}.end());\n",estimated_cardinality, estimated_cardinalities,estimated_cardinalities);
-
-            
-            
-            
-            auto capacity = genVar("capacity");
-            fmt::print("size_t {} = {};\n",capacity,total_table_size);
+           
            
                     
 
@@ -581,18 +517,7 @@ struct GroupBy : public Operator {
   
             
             
-            //mt::print("{} = std::bit_ceil({});\n",estimated_cardinality, estimated_cardinality);
-            //fmt::print("std::cout << \"estimated_cardinality = \" << {} <<  std::endl;\n", estimated_cardinality);
             
-            //fmt::print("std::cout << \"num_partitions = \" << {} <<  std::endl;\n", num_partitions);
-
-             /*auto globalHT = genVar("globalHT");
-
-            fmt::print("CustomHLLHashTable<tuple<{}>, tuple<{}>>{}({});\n",
-                formatTypes(groupKeyIUs.v),
-                formatTypes(resultIUs()), globalHT,
-            capacity);*/
-
             
 
             auto castable = genVar("castable");
@@ -771,19 +696,12 @@ struct GroupBy : public Operator {
                
             });
 
-            //fmt::print(" std::lock_guard<std::mutex> lock({});\n", HashEntry);
-            //fmt::print("std::cout << \" Thread \"  << std::this_thread::get_id()<<  \"handled  \" << local_count << std::endl;\n" );
-
+            
            
         });
 fmt::print(");\n");
 
- /*auto elapsed = genVar("elapsed");
-        fmt::print("std::chrono::duration<double> {} =  std::chrono::high_resolution_clock::now() - {};\n",elapsed, start_time);
-        //fmt::print("std::cout << \"GroupBy took \" << {}.count() << \" seconds\" << std::endl;\n",elapsed);*/
-
-//fmt::print("std::cout << \"no_distinct_keysin_p0 = \" << {} <<  std::endl;\n", no_distinct_keysin_p0);
-
+ 
 
     // 3. Parallel emit logic
     genBlock(fmt::format("parallel_for(BlockedRange{{0,{}}}, [&](BlockedRange r)", capacity), [&]() {
