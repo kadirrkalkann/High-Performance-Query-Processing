@@ -176,7 +176,7 @@ struct GroupBy : public Operator {
     auto hll = genVar("hll");
         
      auto localHTCapacity = genVar("localHTCapacity");
-    fmt::print("constexpr size_t {} = 1024;\n",localHTCapacity);  
+    fmt::print("constexpr size_t {} = 2048;\n",localHTCapacity);  
     fmt::print("constexpr size_t {} = 64;\n",num_partitions);  
     fmt::print("HyperLogLog {};\n",hll);
 
@@ -445,6 +445,9 @@ struct GroupBy : public Operator {
     fmt::print("{}.finalize();\n", parallelpartitionbuffer);
 
 
+    
+
+
 
   
 
@@ -452,7 +455,8 @@ struct GroupBy : public Operator {
         
         
         
-        
+         auto capacity = genVar("capacity");
+            fmt::print("size_t {} = 0;\n",capacity);
         
         
        
@@ -480,8 +484,7 @@ struct GroupBy : public Operator {
                    
 
 
-                    auto estimated_cardinalities = genVar("estimated_cardinalities");
-                    fmt::print(" std::vector<size_t> {}({});\n",estimated_cardinalities,num_partitions);
+                  
 
                     
 
@@ -490,56 +493,23 @@ struct GroupBy : public Operator {
                             genBlock(fmt::format("for (size_t pid = 0; pid < {}; ++pid)", num_partitions), [&]() {
 
 
-                                    fmt::print(" {}[pid] = std::bit_ceil({}[pid].estimate());\n",estimated_cardinalities,mergedHLLs);
+                                    fmt::print(" {} += std::bit_ceil({}[pid].estimate());\n",capacity,mergedHLLs);
                                     
 
                         
                         });
 
-
-                        auto total_table_size = genVar("total_table_size");
-                         fmt::print("size_t {} = 0;\n",total_table_size);
-                        genBlock(fmt::format("for (size_t pid = 0; pid < {}; ++pid)", num_partitions), [&]() {
-
-                            //fmt::print("std::cout << \"estimated_cardinality = \" << {}[pid] << \" pid = \" << pid  <<  std::endl;\n", estimated_cardinalities);
-
-                                  
-                               
+                        fmt::print("std::cout << \"[insert] capacity = \" << {} << std::endl;\n",capacity);
 
 
-                                    fmt::print("{} += {}[pid];\n",total_table_size,estimated_cardinalities);
-                                    
-
-                        
-                        });
-
+                       
 
                        
                     
 
 
-
-
-                    
-                    
-
-
-
-       
-       
-
-
-
             
-            
-
-
-
-
-          
-            
-            auto capacity = genVar("capacity");
-            fmt::print("size_t {} = {};\n",capacity,total_table_size);
+           
            
                     
 
