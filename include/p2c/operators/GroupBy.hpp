@@ -499,7 +499,7 @@ struct GroupBy : public Operator {
                         
                         });
 
-                        fmt::print("std::cout << \"[insert] capacity = \" << {} << std::endl;\n",capacity);
+                      
 
 
                        
