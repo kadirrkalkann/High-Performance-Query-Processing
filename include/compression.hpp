@@ -187,32 +187,32 @@ struct BitpackedPage {
         auto result_size = count * sizeof(T);
         p2c::DataColumn<T> result(result_size);
         bucket mask = (static_cast<bucket>(1) << bits_per_value) - 1;
-        auto* src = data;
+        
         auto* dst = result.data();
-        /// TODO this algorithm can be implemented much more efficiently
+        const __m128i ref_vec = _mm_set1_epi8(static_cast<char>(reference));
 
         for (unsigned i = 0; i < buckets; ++i) {
-        bucket b = data[i];
-        size_t base = i * values_per_bucket;
+            bucket b = data[i];
+            size_t base = i * values_per_bucket;
+            size_t values_left = std::min(values_per_bucket, count - base);
+            size_t j = 0;
 
-        size_t values_left = std::min(values_per_bucket, count - base);
-        size_t j = 0;
-
-        // SIMD part: process in chunks of 16
-        for (; j + 15 < values_left; j += 16) {
-            uint8_t values[16];
-            for (unsigned k = 0; k < 16; ++k) {
-                values[k] = static_cast<T>((b >> ((j + k) * bits_per_value)) & mask) + reference;
+            // SIMD part: process in chunks of 16
+            for (; j + 15 < values_left; j += 16) {
+                uint8_t values[16];
+                for (unsigned k = 0; k < 16; ++k) {
+                    values[k] = static_cast<T>((b >> ((j + k) * bits_per_value)) & mask);
+                }
+                __m128i v = _mm_loadu_si128(reinterpret_cast<__m128i*>(values));
+                v = _mm_add_epi8(v, ref_vec);  // Add reference value
+                _mm_storeu_si128(reinterpret_cast<__m128i*>(&dst[base + j]), v);
             }
-            __m128i v = _mm_loadu_si128(reinterpret_cast<__m128i*>(values));
-            _mm_storeu_si128(reinterpret_cast<__m128i*>(&dst[base + j]), v);
-        }
 
-        // Scalar part: remaining <16 values
-        for (; j < values_left; ++j) {
-            dst[base + j] = static_cast<T>((b >> (j * bits_per_value)) & mask) + reference;
+            // Scalar part: remaining <16 values
+            for (; j < values_left; ++j) {
+                dst[base + j] = static_cast<T>((b >> (j * bits_per_value)) & mask) + reference;
+            }
         }
-    }
         return result;
     }
 };
