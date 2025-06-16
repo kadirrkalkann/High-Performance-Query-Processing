@@ -10,6 +10,8 @@
 
 namespace p2c {
 
+
+
 struct VisitOperand {
   std::string operator()(IUExp exp){
     return fmt::format("db.column_reference(\"{}\")", exp.iu->name);
@@ -20,7 +22,12 @@ struct VisitOperand {
     auto constVar = genVar("const");
     if (type == Type::Date){
       auto dateVar = genVar("date");
-      fmt::print("std::string {}(\"{}\");\n", dateVar, exp.compile());
+      auto dateStr = exp.compile();
+      // Strip parentheses if present
+      if (dateStr.front() == '(' && dateStr.back() == ')') {
+        dateStr = dateStr.substr(1, dateStr.length() - 2);
+      }
+      fmt::print("std::string {}(\"{}\");\n", dateVar, dateStr);
       fmt::print("date {0} = stringToType<date>({1}.data(), {1}.size());\n", constVar, dateVar);
     }else{
       fmt::print("{} {} = {};\n", TYPE_NAMES[(int)type], constVar, exp.compile());
@@ -52,6 +59,17 @@ public:
     std::string compile(){
       return std::visit(VisitOperand(), value);
     };
+
+    bool is_column() const {
+        return std::holds_alternative<IUExp>(value);
+    }
+
+    IU* getIU() const {
+        if (std::holds_alternative<IUExp>(value)) {
+            return std::get<IUExp>(value).iu;
+        }
+        throw std::logic_error("Operand is not a column (IUExp)");
+    }
 };
 
 struct TablePredicateExp : public Exp {
@@ -85,6 +103,9 @@ struct TablePredicateExp : public Exp {
     };
     return std::visit(extractIus, lhs.value) | std::visit(extractIus, rhs.value);
  }
+
+ 
+ 
 };
 
 // convenience functions for creating table predicates with comparison operators
@@ -100,6 +121,9 @@ inline Cmp operator>=(const Op& lhs, const Op& rhs) { return Cmp{pred::Kind::Gre
 // clang-format on
 
 // table scan operator
+
+
+
 
 struct VectorScan : public Operator {
     // IU storage for all available attributes
@@ -154,6 +178,25 @@ struct VectorScan : public Operator {
         fmt::print("PQLScan scan(db, \"{}\");\n", relName);
         init();  // downstream init
 
+        if (!predicates.empty()) {
+            for (size_t i = 0; i < predicates.size(); ++i) {
+                auto& pred = *predicates[i];
+                handleOperand(pred.lhs, i, "lhs");
+                handleOperand(pred.rhs, i, "rhs");
+            }
+
+            fmt::print("TablePredicate tablePreds{{\n"); 
+            for (size_t i = 0; i < predicates.size(); ++i) {
+                if (i > 0) fmt::print(",\n");
+                generatePredicateComparison(*predicates[i], i);
+            }
+            fmt::print("}};\n");
+            fmt::print("VectorizedPredicateEvaluator evaluator(scan, tablePreds);\n");
+        }
+
+   
+
+
         genBlock("for (size_t rgid = rowgroups.begin; rgid < rowgroups.end; ++rgid)", [&] {
             // Load columns
             for (IU* iu : required) {
@@ -170,8 +213,18 @@ struct VectorScan : public Operator {
 
             fmt::print("size_t rowCount = scan.rows_in_rowgroup(rgid);\n");
 
+             if (!predicates.empty()) {
+                    
+                    fmt::print("EvaluatedPredicate predResult = evaluator.evaluateAllPredicates(rgid);\n");
+                    fmt::print(" const std::vector<bool>& bitmap = predResult.bitmap;\n");
+                }
+
             // Loop over rows in the row group
             genBlock("for (size_t i = 0; i < rowCount; ++i)", [&] {
+
+                if (!predicates.empty()) {
+                        fmt::print("if (!bitmap[i]) continue;\n");
+                    }
 
 
                
@@ -230,6 +283,62 @@ struct VectorScan : public Operator {
 
     std::string getColumnIndexExpr(const IU& iu) const {
         return std::to_string(getColumnIndex(iu.name));
+    }
+
+    // Helper function to handle operand code generation
+    void handleOperand(TablePredicateOperand& operand, size_t predIndex, const std::string& side) {
+        if (operand.is_column()) {
+            IU* iu = operand.getIU();
+            if (tname(iu->type) == "int32_t") {
+                fmt::print("auto type{}_{} = p2c::Type::Integer;\n", predIndex, side);
+            } else if (tname(iu->type) == "date") {
+                fmt::print("auto type{}_{} = p2c::Type::Date;\n", predIndex, side);
+            } else if (tname(iu->type) == "char") {
+                fmt::print("auto type{}_{} = p2c::Type::Char;\n", predIndex, side);
+            } else if (tname(iu->type) == "std::string_view") {
+                fmt::print("auto type{}_{} = p2c::Type::String;\n", predIndex, side);
+            } else if (tname(iu->type) == "double") {
+                fmt::print("auto type{}_{} = p2c::Type::Double;\n", predIndex, side);
+            } else {
+                fmt::print("auto type{}_{} = p2c::Type::{};\n", predIndex, side, tname(iu->type));
+            }
+            fmt::print("auto index{}_{} = {};\n", predIndex, side, getColumnIndexExpr(*iu));
+        } else {
+            fmt::print("auto constpart{}_{} = {};\n", predIndex, side, operand.compile());
+        }
+    }
+
+    // Helper function to generate predicate comparison code
+    void generatePredicateComparison(TablePredicateExp& pred, size_t predIndex) {
+        std::string predKind;
+        switch (pred.pred) {
+            case pred::Kind::LessThan: predKind = "pred::Kind::LessThan"; break;
+            case pred::Kind::LessThanEqual: predKind = "pred::Kind::LessThanEqual"; break;
+            case pred::Kind::Equal: predKind = "pred::Kind::Equal"; break;
+            case pred::Kind::GreaterThan: predKind = "pred::Kind::GreaterThan"; break;
+            case pred::Kind::GreaterThanEqual: predKind = "pred::Kind::GreaterThanEqual"; break;
+            case pred::Kind::NotEqual: predKind = "pred::Kind::NotEqual"; break;
+            default: throw std::runtime_error("Unknown predicate kind");
+        }
+
+        fmt::print("    pred::Cmp{{\n");
+        fmt::print("        .pred = {},\n", predKind);
+        
+        // Handle lhs
+        if (pred.lhs.is_column()) {
+            fmt::print("        .lhs = pred::ColRef{{ type{}_lhs, index{}_lhs }},\n", predIndex, predIndex);
+        } else {
+            fmt::print("        .lhs = constpart{}_lhs,\n", predIndex);
+        }
+
+        // Handle rhs
+        if (pred.rhs.is_column()) {
+            fmt::print("        .rhs = pred::ColRef{{ type{}_rhs, index{}_rhs }}\n", predIndex, predIndex);
+        } else {
+            fmt::print("        .rhs = constpart{}_rhs\n", predIndex);
+        }
+        
+        fmt::print("    }}\n");
     }
 
     
