@@ -198,6 +198,21 @@ struct VectorScan : public Operator {
 
 
         genBlock("for (size_t rgid = rowgroups.begin; rgid < rowgroups.end; ++rgid)", [&] {
+
+             
+
+            
+            /*fmt::print("std::array<unsigned, 3> col_idxs = {{0, 1, 2}};\n");
+            fmt::print("auto chunk_infos = scan.get_chunk_infos(rgid, col_idxs);\n");
+
+             genBlock("for (const auto& info : chunk_infos)", [&] {
+                fmt::print("std::cout << \" column_index = \"<< info.column_index << \" file_offset = \" << info.file_offset << \" size =  \" << info.size << std::endl;\n");
+
+
+
+             });*/
+
+
             // Load columns
             for (IU* iu : required) {
 
@@ -213,11 +228,22 @@ struct VectorScan : public Operator {
 
             fmt::print("size_t rowCount = scan.rows_in_rowgroup(rgid);\n");
 
-             if (!predicates.empty()) {
+            if (!predicates.empty()) {
                     
                     fmt::print("EvaluatedPredicate predResult = evaluator.evaluateAllPredicates(rgid);\n");
                     fmt::print(" const std::vector<bool>& bitmap = predResult.bitmap;\n");
+
+                     /*genBlock("if (std::none_of(bitmap.begin(), bitmap.end(), [](bool v) { return v; }))", [&] {
+                        fmt::print("continue;\n");
+
+
+
+                    });*/
+
+
                 }
+
+            
 
             // Loop over rows in the row group
             genBlock("for (size_t i = 0; i < rowCount; ++i)", [&] {

@@ -119,6 +119,37 @@ public:
         return db_.get_table(table_).getRowGroup(rowgroup).row_count();
     }
 
+    struct ChunkInfo {
+        size_t column_index;
+        size_t file_offset;
+        size_t size;
+    };
+
+    ChunkInfo get_chunk_info(unsigned rowgroup, unsigned col) const {
+        auto& file = db_.get_table(table_);
+        auto& rg = file.getRowGroup(rowgroup);
+        auto& footer = file.getFooter();
+
+        auto [rel_chunk_offset, size] = rg.chunk_relative_offset_and_size(col);
+        size_t row_group_offset = footer.row_group_file_offset(rowgroup);
+
+        size_t chunk_data_offset = reinterpret_cast<const std::byte*>(rg.data + rg.offsets.chunk_data)
+                                 - reinterpret_cast<const std::byte*>(&file);
+
+        size_t file_offset = row_group_offset + chunk_data_offset + rel_chunk_offset;
+        return {col, file_offset, size};
+    }
+
+    std::vector<ChunkInfo> get_chunk_infos(unsigned rowgroup, std::span<const unsigned> columns) const {
+        std::vector<ChunkInfo> out;
+        out.reserve(columns.size());
+        for (unsigned col : columns) {
+            out.push_back(get_chunk_info(rowgroup, col));
+        }
+        return out;
+    }
+
+
 private:
     const PQLDatabase& db_;
     std::string table_;

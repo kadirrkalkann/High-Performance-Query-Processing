@@ -100,6 +100,14 @@ public:
         return reinterpret_cast<const PQLColumnChunk*>(chunk_base + start);
     }
 
+    // get [offset, size] of a chunk relative to chunk_data
+    [[nodiscard]] std::pair<size_t, size_t> chunk_relative_offset_and_size(size_t i) const {
+        auto offsets_ptr = reinterpret_cast<const unsigned*>(data + offsets.chunk_offsets);
+        size_t start = offsets_ptr[i];
+        size_t end   = offsets_ptr[i + 1];
+        return {start, end - start};
+    }
+
     // iterator over column chunks
     struct ColumnChunkIterator {
         const PQLRowGroup* group;
