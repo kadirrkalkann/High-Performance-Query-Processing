@@ -12,7 +12,7 @@
 namespace p2c {
 
 struct EvaluatedPredicate {
-    std::vector<bool> bitmap;
+    std::vector<size_t> selected_indices;
 };
 
 class VectorizedPredicateEvaluator {
@@ -25,9 +25,31 @@ public:
 
     EvaluatedPredicate evaluateAllPredicates(unsigned rowgroup) {
         size_t rowCount = scan.rows_in_rowgroup(rowgroup);
-        std::vector<bool> bitmap(rowCount, true);  // Start with all true
+        std::vector<size_t> sel_vec(rowCount);
+        std::iota(sel_vec.begin(), sel_vec.end(), 0);
 
-        for (const auto& cmp : predicates.restrictions) {
+        auto restrictions = predicates.restrictions;
+        std::sort(restrictions.begin(), restrictions.end(), [&](const auto& a, const auto& b) {
+            auto get_colref = [](const pred::Cmp& cmp) -> std::optional<pred::ColRef> {
+                if (std::holds_alternative<pred::ColRef>(cmp.lhs.value)) {
+                    return std::get<pred::ColRef>(cmp.lhs.value);
+                } else if (std::holds_alternative<pred::ColRef>(cmp.rhs.value)) {
+                    return std::get<pred::ColRef>(cmp.rhs.value);
+                } else {
+                    return std::nullopt;
+                }
+            };
+
+            auto a_col = get_colref(a);
+            auto b_col = get_colref(b);
+
+            auto a_cost = a_col ? predicateCost(*a_col) : std::numeric_limits<int>::max();
+            auto b_cost = b_col ? predicateCost(*b_col) : std::numeric_limits<int>::max();
+
+            return a_cost < b_cost;
+        });
+
+        for (const auto& cmp : restrictions) {
             auto lhs = cmp.lhs;
             auto rhs = cmp.rhs;
 
@@ -37,15 +59,15 @@ public:
                 auto rhsColRef = std::get<pred::ColRef>(rhs.value);
 
                 if (lhsColRef.type == Type::Integer && rhsColRef.type == Type::Integer) {
-                    apply_col_col_pred<int32_t>(bitmap, rowgroup, lhsColRef.index, rhsColRef.index, cmp.pred);
+                    apply_col_col_pred<int32_t>(sel_vec, rowgroup, lhsColRef.index, rhsColRef.index, cmp.pred);
                 } else if (lhsColRef.type == Type::Double && rhsColRef.type == Type::Double) {
-                    apply_col_col_pred<double>(bitmap, rowgroup, lhsColRef.index, rhsColRef.index, cmp.pred);
+                    apply_col_col_pred<double>(sel_vec, rowgroup, lhsColRef.index, rhsColRef.index, cmp.pred);
                 } else if (lhsColRef.type == Type::Date && rhsColRef.type == Type::Date) {
-                    apply_col_col_pred<date>(bitmap, rowgroup, lhsColRef.index, rhsColRef.index, cmp.pred);
+                    apply_col_col_pred<date>(sel_vec, rowgroup, lhsColRef.index, rhsColRef.index, cmp.pred);
                 } else if (lhsColRef.type == Type::Char && rhsColRef.type == Type::Char) {
-                    apply_col_col_pred<char>(bitmap, rowgroup, lhsColRef.index, rhsColRef.index, cmp.pred);
+                    apply_col_col_pred<char>(sel_vec, rowgroup, lhsColRef.index, rhsColRef.index, cmp.pred);
                 } else if (lhsColRef.type == Type::String && rhsColRef.type == Type::String) {
-                    apply_col_col_pred<std::string_view>(bitmap, rowgroup, lhsColRef.index, rhsColRef.index, cmp.pred);
+                    apply_col_col_pred<std::string_view>(sel_vec, rowgroup, lhsColRef.index, rhsColRef.index, cmp.pred);
                 } else {
                     throw std::runtime_error("Unsupported type combination in predicate evaluator: " + 
                         std::to_string(static_cast<int>(lhsColRef.type)) + " and " + 
@@ -58,15 +80,15 @@ public:
                 auto constVal = std::get<pred::ConstVal>(rhs.value);
 
                 if (colRef.type == Type::Integer) {
-                    apply_pred<int32_t>(bitmap, rowgroup, colRef.index, constVal, cmp.pred);
+                    apply_pred<int32_t>(sel_vec, rowgroup, colRef.index, constVal, cmp.pred);
                 } else if (colRef.type == Type::Double) {
-                    apply_pred<double>(bitmap, rowgroup, colRef.index, constVal, cmp.pred);
+                    apply_pred<double>(sel_vec, rowgroup, colRef.index, constVal, cmp.pred);
                 } else if (colRef.type == Type::Date) {
-                    apply_pred<date>(bitmap, rowgroup, colRef.index, constVal, cmp.pred);
+                    apply_pred<date>(sel_vec, rowgroup, colRef.index, constVal, cmp.pred);
                 } else if (colRef.type == Type::Char) {
-                    apply_pred<char>(bitmap, rowgroup, colRef.index, constVal, cmp.pred);
+                    apply_pred<char>(sel_vec, rowgroup, colRef.index, constVal, cmp.pred);
                 } else if (colRef.type == Type::String) {
-                    apply_pred<std::string_view>(bitmap, rowgroup, colRef.index, constVal, cmp.pred);
+                    apply_pred<std::string_view>(sel_vec, rowgroup, colRef.index, constVal, cmp.pred);
                 } else {
                     throw std::runtime_error("Unsupported type in predicate evaluator: " + 
                         std::to_string(static_cast<int>(colRef.type)));
@@ -79,15 +101,15 @@ public:
                 pred::Kind invertedPred = invertPredicate(cmp.pred);
 
                 if (colRef.type == Type::Integer) {
-                    apply_pred<int32_t>(bitmap, rowgroup, colRef.index, constVal, invertedPred);
+                    apply_pred<int32_t>(sel_vec, rowgroup, colRef.index, constVal, invertedPred);
                 } else if (colRef.type == Type::Double) {
-                    apply_pred<double>(bitmap, rowgroup, colRef.index, constVal, invertedPred);
+                    apply_pred<double>(sel_vec, rowgroup, colRef.index, constVal, invertedPred);
                 } else if (colRef.type == Type::Date) {
-                    apply_pred<date>(bitmap, rowgroup, colRef.index, constVal, invertedPred);
+                    apply_pred<date>(sel_vec, rowgroup, colRef.index, constVal, invertedPred);
                 } else if (colRef.type == Type::Char) {
-                    apply_pred<char>(bitmap, rowgroup, colRef.index, constVal, invertedPred);
+                    apply_pred<char>(sel_vec, rowgroup, colRef.index, constVal, invertedPred);
                 } else if (colRef.type == Type::String) {
-                    apply_pred<std::string_view>(bitmap, rowgroup, colRef.index, constVal, invertedPred);
+                    apply_pred<std::string_view>(sel_vec, rowgroup, colRef.index, constVal, invertedPred);
                 } else {
                     throw std::runtime_error("Unsupported type in predicate evaluator: " + 
                         std::to_string(static_cast<int>(colRef.type)));
@@ -98,10 +120,25 @@ public:
             }
         }
 
-        return EvaluatedPredicate{bitmap};
+        return EvaluatedPredicate{sel_vec};
     }
 
 private:
+
+    int predicateCost(const pred::ColRef& colRef) const {
+        switch (colRef.type) {
+            case Type::Integer:
+            case Type::Date:
+            case Type::Char:
+                return 0; // very cheap
+            case Type::Double:
+                return 1; // moderately expensive
+            case Type::String:
+                return 2; // expensive
+            default:
+                return 3; // unknown/very expensive
+        }
+    }
     pred::Kind invertPredicate(pred::Kind kind) {
         switch (kind) {
             case pred::Kind::LessThan: return pred::Kind::GreaterThan;
@@ -115,39 +152,42 @@ private:
     }
 
     template<typename T>
-    void apply_col_col_pred(std::vector<bool>& bitmap, unsigned rowgroup, int lhs_col_idx,
-                          int rhs_col_idx, pred::Kind kind) {
+    void apply_col_col_pred(std::vector<size_t>& sel_vec, unsigned rowgroup, int lhs_col_idx,
+                            int rhs_col_idx, pred::Kind kind) {
         const auto* lhs_chunk = scan.get_column_chunk(rowgroup, lhs_col_idx);
         const auto* rhs_chunk = scan.get_column_chunk(rowgroup, rhs_col_idx);
-        
+
         auto lhs_column = pqlite::PQLColumnCompression<T>::decompress(lhs_chunk->data, lhs_chunk->size_bytes, lhs_chunk->encoding);
         auto rhs_column = pqlite::PQLColumnCompression<T>::decompress(rhs_chunk->data, rhs_chunk->size_bytes, rhs_chunk->encoding);
 
-        for (size_t i = 0; i < bitmap.size(); ++i) {
-            if (!bitmap[i]) continue;
-            T lhs_val = lhs_column[i];
-            T rhs_val = rhs_column[i];
-            if (!compare(lhs_val, rhs_val, kind)) {
-                bitmap[i] = false;
+        std::vector<size_t> new_sel_vec;
+        for (size_t idx : sel_vec) {
+            if (compare(lhs_column[idx], rhs_column[idx], kind)) {
+                new_sel_vec.push_back(idx);
             }
         }
+
+        sel_vec = std::move(new_sel_vec);
     }
 
+
     template<typename T>
-    void apply_pred(std::vector<bool>& bitmap, unsigned rowgroup, int col_idx,
+    void apply_pred(std::vector<size_t>& sel_vec, unsigned rowgroup, int col_idx,
                     const pred::ConstVal& rhs, pred::Kind kind) {
         const auto* chunk = scan.get_column_chunk(rowgroup, col_idx);
         auto column = pqlite::PQLColumnCompression<T>::decompress(chunk->data, chunk->size_bytes, chunk->encoding);
 
         T constant = *reinterpret_cast<T*>(rhs.val);
 
-        for (size_t i = 0; i < bitmap.size(); ++i) {
-            if (!bitmap[i]) continue;
-            T val = column[i];
-            if (!compare(val, constant, kind)) {
-                bitmap[i] = false;
+        std::vector<size_t> new_sel_vec;
+        for (size_t idx : sel_vec) {
+            T val = column[idx];
+            if (compare(val, constant, kind)) {
+                new_sel_vec.push_back(idx);
             }
         }
+
+        sel_vec = std::move(new_sel_vec);
     }
 
     template <typename T>
