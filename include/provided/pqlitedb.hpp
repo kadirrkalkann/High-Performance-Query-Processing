@@ -153,7 +153,7 @@ public:
         return out;
     }
 
-    template <typename... Types>
+    /*template <typename... Types>
     std::tuple<DataColumn<Types>...> decompress_columns_from_block(
         unsigned rowgroup,
         const std::vector<ChunkInfo>& infos,
@@ -178,7 +178,7 @@ public:
                 get_column_chunk(rowgroup, infos[Is].column_index)->encoding
             )...
         );
-    }
+    }*/
 
    std::vector<std::pair<size_t, size_t>> coalesce_ranges(std::vector<ChunkInfo> infos, size_t max_gap = 4096) const{
         std::sort(infos.begin(), infos.end(), [](const auto& a, const auto& b) {
@@ -210,41 +210,45 @@ public:
    
 
 
-    template <typename... Types>
-    std::tuple<DataColumn<Types>...> get_coalesced_column_chunks(unsigned rowgroup, std::array<unsigned, sizeof...(Types)> col_indices) const {
-        // For SSD performance, we want to read the entire row group's chunk data section
-        // and then extract the individual chunks from it
-        
-        auto& file = db_.get_table(table_);
-        auto& rg = file.getRowGroup(rowgroup);
-        
-        // Get the chunk data section
-        const std::byte* chunk_data_start = rg.data + rg.offsets.chunk_data;
-        const unsigned* offsets_ptr = reinterpret_cast<const unsigned*>(rg.data + rg.offsets.chunk_offsets);
-        
-        // Calculate the total size of the chunk data section
-        size_t total_chunk_data_size = offsets_ptr[rg.column_count()];
-        
-        // Touch the memory to ensure it's loaded from SSD
-        // This triggers the OS to read the entire chunk data section
-        volatile const std::byte* touch_ptr = chunk_data_start;
-        for (size_t i = 0; i < total_chunk_data_size; i += 64) { // Touch every 64 bytes
-            (void)*touch_ptr;
-            touch_ptr += 64;
-        }
-        
-        // Now extract the individual chunks from the loaded data
-        return coalesced_decompress_impl<Types...>(rowgroup, col_indices, std::index_sequence_for<Types...>{});
-    }
+        template <typename... Types>
+        std::tuple<DataColumn<Types>...> get_coalesced_column_chunks(unsigned rowgroup, std::array<unsigned, sizeof...(Types)> col_indices) const {
+            // Step 1: Gather chunk infos in original order
+            auto chunk_infos = get_chunk_infos(rowgroup, std::span<const unsigned>(col_indices));
 
-    template <typename... Types, std::size_t... Is>
-    std::tuple<DataColumn<Types>...> coalesced_decompress_impl(
-        unsigned rowgroup,
-        const std::array<unsigned, sizeof...(Types)>& col_indices,
-        std::index_sequence<Is...>) const {
-        
-        return std::make_tuple(get_column_chunk<Types>(rowgroup, col_indices[Is])...);
-    }
+            // Step 2: Sort a copy of infos to find a contiguous block
+            auto sorted_infos = chunk_infos;
+            std::sort(sorted_infos.begin(), sorted_infos.end(), [](const auto& a, const auto& b) {
+                return a.file_offset < b.file_offset;
+            });
+
+            size_t start_offset = sorted_infos.front().file_offset;
+            size_t end_offset   = sorted_infos.back().file_offset + sorted_infos.back().size;
+            size_t total_size   = end_offset - start_offset;
+
+            // Step 3: Map base pointer into file
+            const std::byte* base_ptr = reinterpret_cast<const std::byte*>(&db_.get_table(table_));
+            const std::byte* full_block = base_ptr + start_offset;
+
+            // Step 4: Decompress each column using original offset from start_offset
+            return decompress_impl<Types...>(rowgroup, chunk_infos, start_offset, full_block, std::index_sequence_for<Types...>{});
+        }
+
+        template <typename... Types, std::size_t... Is>
+        std::tuple<DataColumn<Types>...> decompress_impl(
+            unsigned rowgroup,
+            const std::vector<ChunkInfo>& infos,
+            size_t base_offset,
+            const std::byte* full_block,
+            std::index_sequence<Is...>) const {
+
+            return std::make_tuple(
+                pqlite::PQLColumnCompression<Types>::decompress(
+                    full_block + (infos[Is].file_offset - base_offset),
+                    infos[Is].size,
+                    get_column_chunk(rowgroup, infos[Is].column_index)->encoding
+                )...
+            );
+        }
 
 
      void collect_pages(size_t offset, size_t size) {
