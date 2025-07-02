@@ -198,37 +198,100 @@ struct VectorScan : public Operator {
 
 
         genBlock("for (size_t rgid = rowgroups.begin; rgid < rowgroups.end; ++rgid)", [&] {
-            // Load columns
+
+            if (!predicates.empty()) {
+
+
             for (IU* iu : required) {
 
-                std::string type = tname(iu->type);
-                   
+                
+
+                fmt::print("auto chunk_infos_{} = scan.get_chunk_info(rgid, {});\n", iu->varname,  getColumnIndexExpr(*iu) );
+
+                fmt::print("std::cout  << \" relName = \"<< \"{}\" << \" rgid = \"<< rgid  << \" column_index = \"<< chunk_infos_{}.column_index << \" file_offset = \" << chunk_infos_{}.file_offset << \" size =  \" << chunk_infos_{}.size << std::endl;\n",relName,iu->varname,iu->varname,iu->varname);
+
+                
+
+                //fmt::print("scan.collect_pages(chunk_infos_{}.file_offset, chunk_infos_{}.size);\n", iu->varname,  iu->varname );
+
+
+                
 
                    
-                      fmt::print("auto col_{} = scan.get_column_chunk<{}>(rgid, {});\n",
-                        iu->varname, tname(iu->type), getColumnIndexExpr(*iu));
-                    
+                     
                 
             }
 
-            fmt::print("size_t rowCount = scan.rows_in_rowgroup(rgid);\n");
+            
 
-             if (!predicates.empty()) {
+
+            
+
+           
+
+
+            fmt::print("auto infos = scan.get_chunk_infos(rgid, std::array<unsigned, 2>{{5, 6}});\n");
+
+            fmt::print(" auto ranges = scan.coalesce_ranges(infos);\n" );
+            fmt::print(" scan.collect_pages(ranges[0].first, ranges[0].second);\n" );
+
+
+             fmt::print("std::cout  << \" Total distinct 4KB pages accessed: = \"<< scan.accessed_pages.size()  << std::endl;\n");
+
+
+
+           
+
+
+
+
+
+
+            
                     
                     fmt::print("EvaluatedPredicate predResult = evaluator.evaluateAllPredicates(rgid);\n");
-                    fmt::print(" const std::vector<bool>& bitmap = predResult.bitmap;\n");
+                    fmt::print(" const std::vector<size_t>& sel_vec = predResult.selected_indices;\n");
+
+                     genBlock("if (sel_vec.empty())", [&] {
+                        //fmt::print("std::cout  << \" empty = \"<<  std::endl;\n");
+                        fmt::print("continue;\n");
+
+
+
+                    });
+
+
+                }
+            // Load columns
+            for (IU* iu : required) {
+
+                if( getColumnIndexExpr(*iu) != "5" && getColumnIndexExpr(*iu) != "6") {
+                    fmt::print("auto col_{} = scan.get_column_chunk<{}>(rgid, {});\n",
+                        iu->varname, tname(iu->type), getColumnIndexExpr(*iu));
+                }
+                else if (getColumnIndexExpr(*iu) == "5" || getColumnIndexExpr(*iu) == "6") {
+                    // For coalesced columns, we will handle them later
+                    fmt::print("auto [col_l_extendedprice15, col_l_discount16] = scan.get_coalesced_column_chunks<double, double>(rgid, {{5, 6}});\n");
+                    break;
                 }
 
-            // Loop over rows in the row group
-            genBlock("for (size_t i = 0; i < rowCount; ++i)", [&] {
+                
+                   
 
-                if (!predicates.empty()) {
-                        fmt::print("if (!bitmap[i]) continue;\n");
-                    }
+                   
+                     
+                    
+                
+            }
+            
 
+            if (!predicates.empty()) {
 
-               
+                // Loop over rows in the row group
+            genBlock("for (size_t i : sel_vec)", [&] {
 
+                //fmt::print("std::cout  << \" find index = \"<< i <<  std::endl;\n");
+                
 
 
                 for (IU* iu : required) {
@@ -256,6 +319,48 @@ struct VectorScan : public Operator {
                 }
                 consume();  // downstream consume
             });
+
+
+                }
+
+            if (predicates.empty()) {
+
+                fmt::print("size_t rowCount = scan.rows_in_rowgroup(rgid);\n");
+            // Loop over rows in the row group
+            genBlock("for (size_t i = 0; i < rowCount; ++i)", [&] {
+
+                for (IU* iu : required) {
+
+                    std::string type = tname(iu->type);
+                    if (type == "std::string_view") {
+                         auto original = genVar("original");
+                         auto stable_ptr = genVar("stable_ptr");
+
+
+                        
+                        
+
+                        fmt::print("std::string_view {} = col_{}[i];\n", original, iu->varname);
+                         fmt::print("char* {} = localStringBuffer.storeBytes({}.size());\n",stable_ptr, original);
+                         fmt::print("std::memcpy({}, {}.data(), {}.size());\n",stable_ptr, original, original);
+                         fmt::print("std::string_view {}({}, {}.size());\n", iu->varname, stable_ptr, original);
+                        
+                    }
+
+                    else {
+                       provideIU(iu, fmt::format("col_{}[i]", iu->varname));
+                    }
+                    
+                }
+                consume();  // downstream consume
+            });
+
+
+                }
+
+             
+
+            
         });
     });
     fmt::print(");\n");  // end of parallel_for

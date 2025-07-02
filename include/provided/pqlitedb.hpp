@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <filesystem>
 #include <utility>
+#include <set>
 
 #include "pqlite.hpp"
 #include "types.hpp"
@@ -123,6 +124,7 @@ public:
         size_t column_index;
         size_t file_offset;
         size_t size;
+        const std::byte* chunk_data_base; 
     };
 
     ChunkInfo get_chunk_info(unsigned rowgroup, unsigned col) const {
@@ -133,11 +135,13 @@ public:
         auto [rel_chunk_offset, size] = rg.chunk_relative_offset_and_size(col);
         size_t row_group_offset = footer.row_group_file_offset(rowgroup);
 
-        size_t chunk_data_offset = reinterpret_cast<const std::byte*>(rg.data + rg.offsets.chunk_data)
-                                 - reinterpret_cast<const std::byte*>(&file);
-
-        size_t file_offset = row_group_offset + chunk_data_offset + rel_chunk_offset;
-        return {col, file_offset, size};
+        // Calculate the absolute file offset for this chunk
+        size_t file_offset = row_group_offset + rel_chunk_offset;
+        
+        // Get the actual chunk pointer to access its data
+        const auto* chunk = rg.column_chunk_at(col);
+        
+        return {col, file_offset, size, chunk->data};
     }
 
     std::vector<ChunkInfo> get_chunk_infos(unsigned rowgroup, std::span<const unsigned> columns) const {
@@ -148,6 +152,113 @@ public:
         }
         return out;
     }
+
+    template <typename... Types>
+    std::tuple<DataColumn<Types>...> decompress_columns_from_block(
+        unsigned rowgroup,
+        const std::vector<ChunkInfo>& infos,
+        size_t base_offset,
+        const std::byte* full_block) const {
+        
+        return decompress_impl<Types...>(rowgroup, infos, base_offset, full_block, std::index_sequence_for<Types...>{});
+    }
+
+    template <typename... Types, std::size_t... Is>
+    std::tuple<DataColumn<Types>...> decompress_impl(
+        unsigned rowgroup,
+        const std::vector<ChunkInfo>& infos,
+        size_t base_offset,
+        const std::byte* full_block,
+        std::index_sequence<Is...>) const {
+
+        return std::make_tuple(
+            pqlite::PQLColumnCompression<Types>::decompress(
+                full_block + (infos[Is].file_offset - base_offset),
+                infos[Is].size,
+                get_column_chunk(rowgroup, infos[Is].column_index)->encoding
+            )...
+        );
+    }
+
+   std::vector<std::pair<size_t, size_t>> coalesce_ranges(std::vector<ChunkInfo> infos, size_t max_gap = 4096) const{
+        std::sort(infos.begin(), infos.end(), [](const auto& a, const auto& b) {
+            return a.file_offset < b.file_offset;
+        });
+
+        std::vector<std::pair<size_t, size_t>> coalesced;
+        size_t current_start = infos[0].file_offset;
+        size_t current_end = current_start + infos[0].size;
+
+        for (size_t i = 1; i < infos.size(); ++i) {
+            size_t next_start = infos[i].file_offset;
+            size_t next_end = next_start + infos[i].size;
+
+            if (next_start <= current_end + max_gap) {
+                current_end = std::max(current_end, next_end);
+            } else {
+                coalesced.emplace_back(current_start, current_end - current_start);
+                current_start = next_start;
+                current_end = next_end;
+            }
+        }
+        coalesced.emplace_back(current_start, current_end - current_start);
+        return coalesced;
+    }
+
+    
+
+   
+
+
+    template <typename... Types>
+    std::tuple<DataColumn<Types>...> get_coalesced_column_chunks(unsigned rowgroup, std::array<unsigned, sizeof...(Types)> col_indices) const {
+        // For SSD performance, we want to read the entire row group's chunk data section
+        // and then extract the individual chunks from it
+        
+        auto& file = db_.get_table(table_);
+        auto& rg = file.getRowGroup(rowgroup);
+        
+        // Get the chunk data section
+        const std::byte* chunk_data_start = rg.data + rg.offsets.chunk_data;
+        const unsigned* offsets_ptr = reinterpret_cast<const unsigned*>(rg.data + rg.offsets.chunk_offsets);
+        
+        // Calculate the total size of the chunk data section
+        size_t total_chunk_data_size = offsets_ptr[rg.column_count()];
+        
+        // Touch the memory to ensure it's loaded from SSD
+        // This triggers the OS to read the entire chunk data section
+        volatile const std::byte* touch_ptr = chunk_data_start;
+        for (size_t i = 0; i < total_chunk_data_size; i += 64) { // Touch every 64 bytes
+            (void)*touch_ptr;
+            touch_ptr += 64;
+        }
+        
+        // Now extract the individual chunks from the loaded data
+        return coalesced_decompress_impl<Types...>(rowgroup, col_indices, std::index_sequence_for<Types...>{});
+    }
+
+    template <typename... Types, std::size_t... Is>
+    std::tuple<DataColumn<Types>...> coalesced_decompress_impl(
+        unsigned rowgroup,
+        const std::array<unsigned, sizeof...(Types)>& col_indices,
+        std::index_sequence<Is...>) const {
+        
+        return std::make_tuple(get_column_chunk<Types>(rowgroup, col_indices[Is])...);
+    }
+
+
+     void collect_pages(size_t offset, size_t size) {
+        static constexpr size_t PAGE_SIZE = 4096;
+        size_t first_page = offset / PAGE_SIZE;
+        size_t last_page = (offset + size - 1) / PAGE_SIZE;
+
+        for (size_t page = first_page; page <= last_page; ++page) {
+            accessed_pages.insert(page);
+        }
+    }
+
+    std::set<size_t> accessed_pages;
+
 
 
 private:
