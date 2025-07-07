@@ -275,6 +275,9 @@ struct VectorScan : public Operator {
                     break;
                 }
 
+                /*fmt::print("auto col_{} = scan.get_column_chunk<{}>(rgid, {});\n",
+                        iu->varname, tname(iu->type), getColumnIndexExpr(*iu));*/
+
                 
                    
 

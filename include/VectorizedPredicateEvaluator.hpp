@@ -29,7 +29,10 @@ public:
         std::iota(sel_vec.begin(), sel_vec.end(), 0);
 
         auto restrictions = predicates.restrictions;
-        std::sort(restrictions.begin(), restrictions.end(), [&](const auto& a, const auto& b) {
+
+        // Sort restrictions based on the cost of evaluating them
+        
+        /*std::sort(restrictions.begin(), restrictions.end(), [&](const auto& a, const auto& b) {
             auto get_colref = [](const pred::Cmp& cmp) -> std::optional<pred::ColRef> {
                 if (std::holds_alternative<pred::ColRef>(cmp.lhs.value)) {
                     return std::get<pred::ColRef>(cmp.lhs.value);
@@ -47,7 +50,7 @@ public:
             auto b_cost = b_col ? predicateCost(*b_col) : std::numeric_limits<int>::max();
 
             return a_cost < b_cost;
-        });
+        });*/
 
         for (const auto& cmp : restrictions) {
             auto lhs = cmp.lhs;
@@ -125,7 +128,9 @@ public:
 
 private:
 
-    int predicateCost(const pred::ColRef& colRef) const {
+    // This function is a placeholder for the cost estimation logic.
+
+    /*int predicateCost(const pred::ColRef& colRef) const {
         switch (colRef.type) {
             case Type::Integer:
             case Type::Date:
@@ -138,7 +143,7 @@ private:
             default:
                 return 3; // unknown/very expensive
         }
-    }
+    }*/
     pred::Kind invertPredicate(pred::Kind kind) {
         switch (kind) {
             case pred::Kind::LessThan: return pred::Kind::GreaterThan;
@@ -174,6 +179,11 @@ private:
     template<typename T>
     void apply_pred(std::vector<size_t>& sel_vec, unsigned rowgroup, int col_idx,
                     const pred::ConstVal& rhs, pred::Kind kind) {
+
+        /*if (chunk->encoding == EncodingKind::DICTIONARY && std::is_same_v<T, std::string_view>) {
+            apply_pred_dict(sel_vec, rowgroup, col_idx, rhs, kind);
+            return;
+        }*/
         const auto* chunk = scan.get_column_chunk(rowgroup, col_idx);
         auto column = pqlite::PQLColumnCompression<T>::decompress(chunk->data, chunk->size_bytes, chunk->encoding);
 
@@ -189,6 +199,38 @@ private:
 
         sel_vec = std::move(new_sel_vec);
     }
+
+    /*void apply_pred_dict(std::vector<size_t>& sel_vec, unsigned rowgroup, int col_idx,
+                        const pred::ConstVal& rhs, pred::Kind kind) {
+        const auto* chunk = scan.get_column_chunk(rowgroup, col_idx);
+        const auto& dict = chunk->dictionary;  // Assume you have access
+
+        std::string_view target(reinterpret_cast<const char*>(rhs.val), rhs.len);  // len should be passed in rhs
+
+        int dict_index = -1;
+        for (size_t i = 0; i < dict.size(); ++i) {
+            if (compare<std::string_view>(dict[i], target, pred::Kind::Equal)) {
+                dict_index = static_cast<int>(i);
+                break;
+            }
+        }
+
+        if (dict_index == -1 && kind == pred::Kind::Equal) {
+            sel_vec.clear();  // constant doesn't exist in dictionary
+            return;
+        }
+
+        auto indices = pqlite::PQLColumnCompression<int32_t>::decode_dict_indices(chunk->data, chunk->size_bytes);
+
+        std::vector<size_t> new_sel_vec;
+        for (size_t idx : sel_vec) {
+            if (compare(indices[idx], dict_index, kind)) {
+                new_sel_vec.push_back(idx);
+            }
+        }
+
+        sel_vec = std::move(new_sel_vec);
+    }*/
 
     template <typename T>
     bool compare(T lhs, T rhs, pred::Kind kind) {
