@@ -209,7 +209,7 @@ struct VectorScan : public Operator {
 
                 fmt::print("auto chunk_infos_{} = scan.get_chunk_info(rgid, {});\n", iu->varname,  getColumnIndexExpr(*iu) );
 
-                //fmt::print("std::cout  << \" relName = \"<< \"{}\" << \" rgid = \"<< rgid  << \" column_index = \"<< chunk_infos_{}.column_index << \" file_offset = \" << chunk_infos_{}.file_offset << \" size =  \" << chunk_infos_{}.size << std::endl;\n",relName,iu->varname,iu->varname,iu->varname);
+                fmt::print("std::cout  << \" relName = \"<< \"{}\" << \" rgid = \"<< rgid  << \" column_index = \"<< chunk_infos_{}.column_index << \" file_offset = \" << chunk_infos_{}.file_offset << \" size =  \" << chunk_infos_{}.size << std::endl;\n",relName,iu->varname,iu->varname,iu->varname);
 
                 
 

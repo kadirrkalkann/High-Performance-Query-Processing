@@ -1,7 +1,7 @@
 import subprocess
 
-DATA_PATH = "/opt/tpch-hpqp/sf100"
-query_ids = [1,2, 3, 4, 5, 6, 7, 8, 9, 10,12, 14, 17, 18, 19, 20, 21]
+DATA_PATH = "/opt/tpch-pqlite/sf10"
+query_ids = [1,2, 3, 4, 5, 6, 7, 8, 9, 10, 14, 17, 18, 19, 20, 21]
 
 failed_builds = []
 failed_runs = []
@@ -13,7 +13,7 @@ for i in query_ids:
     exe_path = f"queries/executables/{query_name}.out"
 
     print(f"\n==== Building {query_name} ====")
-    res = subprocess.run(["make", query_name, "target=release","INPUT_MODE=0" ])
+    res = subprocess.run(["make", query_name, "target=release","INPUT_MODE=2" ])
     if res.returncode != 0:
         print(f"❌ Build failed for {query_name}")
         failed_builds.append(query_name)
@@ -31,7 +31,7 @@ for i in query_ids:
     for line in reversed(output_lines):
         if line.strip() and "time sec" not in line:
             try:
-                time_sec = float(line.split(",")[5])
+                time_sec = float(line.split(",")[3].strip())
                 successful_times[query_name] = time_sec
                 break
             except (IndexError, ValueError):

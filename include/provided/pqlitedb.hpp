@@ -215,11 +215,11 @@ public:
             // Step 1: Gather chunk infos in original order
             auto chunk_infos = get_chunk_infos(rowgroup, std::span<const unsigned>(col_indices));
 
-            for (const auto& info : chunk_infos) {
+            /*for (const auto& info : chunk_infos) {
                 std::cout << "Column " << info.column_index
                         << " | offset = " << info.file_offset
                         << " | size = " << info.size << std::endl;
-            }
+            }*/
 
             // Step 2: Compute contiguous block range directly (no sort needed)
             size_t start_offset = chunk_infos.front().file_offset;

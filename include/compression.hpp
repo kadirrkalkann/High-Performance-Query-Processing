@@ -154,7 +154,8 @@ struct BitpackedPage {
         for (unsigned i = 0; i < buckets; ++i) {
             bucket packed = 0;
             const size_t base = i * values_per_bucket;
-            size_t limit = std::min(values_per_bucket, static_cast<unsigned>(input.size() - base));
+            size_t limit = std::min(values_per_bucket, static_cast<size_t>(input.size() - base));
+
 
             uint8_t tmp[16] = {};
             if (limit >= 16) {
