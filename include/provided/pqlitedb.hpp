@@ -215,19 +215,28 @@ public:
             // Step 1: Gather chunk infos in original order
             auto chunk_infos = get_chunk_infos(rowgroup, std::span<const unsigned>(col_indices));
 
-            // Step 2: Sort a copy of infos to find a contiguous block
-            auto sorted_infos = chunk_infos;
-            std::sort(sorted_infos.begin(), sorted_infos.end(), [](const auto& a, const auto& b) {
-                return a.file_offset < b.file_offset;
-            });
+            for (const auto& info : chunk_infos) {
+                std::cout << "Column " << info.column_index
+                        << " | offset = " << info.file_offset
+                        << " | size = " << info.size << std::endl;
+            }
 
-            size_t start_offset = sorted_infos.front().file_offset;
-            size_t end_offset   = sorted_infos.back().file_offset + sorted_infos.back().size;
+            // Step 2: Compute contiguous block range directly (no sort needed)
+            size_t start_offset = chunk_infos.front().file_offset;
+            size_t end_offset   = chunk_infos.back().file_offset + chunk_infos.back().size;
             size_t total_size   = end_offset - start_offset;
+
+          
 
             // Step 3: Map base pointer into file
             const std::byte* base_ptr = reinterpret_cast<const std::byte*>(&db_.get_table(table_));
             const std::byte* full_block = base_ptr + start_offset;
+
+            // ✅ Step 3.5: Touch memory to force coalesced SSD read
+            volatile const std::byte* touch_ptr = full_block;
+            for (size_t i = 0; i < total_size; i += 64) {
+                [[maybe_unused]] std::byte b = touch_ptr[i];
+            }
 
             // Step 4: Decompress each column using original offset from start_offset
             return decompress_impl<Types...>(rowgroup, chunk_infos, start_offset, full_block, std::index_sequence_for<Types...>{});
@@ -243,7 +252,7 @@ public:
 
             return std::make_tuple(
                 pqlite::PQLColumnCompression<Types>::decompress(
-                    full_block + (infos[Is].file_offset - base_offset),
+                    reinterpret_cast<const std::byte*>(get_column_chunk(rowgroup, infos[Is].column_index)->data),
                     infos[Is].size,
                     get_column_chunk(rowgroup, infos[Is].column_index)->encoding
                 )...

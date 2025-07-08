@@ -3,6 +3,7 @@
 #include <vector>
 #include <variant>
 #include <memory>
+#include <algorithm>
 
 #include "Operator.hpp"
 #include "tpch.hpp"
@@ -263,28 +264,69 @@ struct VectorScan : public Operator {
 
                 }
             // Load columns
-            for (IU* iu : required) {
+            std::vector<IU*> required_vec(required.begin(), required.end());
+            std::sort(required_vec.begin(), required_vec.end(), [this](IU* a, IU* b) {
+                return getColumnIndex(a->name) < getColumnIndex(b->name);
+            });
 
-                if( getColumnIndexExpr(*iu) != "5" && getColumnIndexExpr(*iu) != "6") {
+            for (size_t i = 0; i < required_vec.size(); ++i) {
+                IU* iu = required_vec[i];
+                int current_idx = getColumnIndex(iu->name);
+                
+                // Check if this column starts a consecutive sequence
+                std::vector<int> consecutive_indices;
+                consecutive_indices.push_back(current_idx);
+                
+                // Look ahead to find consecutive columns
+                size_t j = i + 1;
+                while (j < required_vec.size()) {
+                    IU* next_iu = required_vec[j];
+                    int next_idx = getColumnIndex(next_iu->name);
+                    if (next_idx == current_idx + consecutive_indices.size()) {
+                        consecutive_indices.push_back(next_idx);
+                        ++j;
+                    } else {
+                        break;
+                    }
+                }
+                
+                if (consecutive_indices.size() > 1) {
+                    // Generate coalesced column loading for consecutive columns
+                    std::string type_list;
+                    std::string var_list;
+                    std::string index_list;
+                    
+                    for (size_t k = 0; k < consecutive_indices.size(); ++k) {
+                        if (k > 0) {
+                            type_list += ", ";
+                            var_list += ", ";
+                            index_list += ", ";
+                        }
+                        
+                        // Find the IU for this index
+                        IU* col_iu = nullptr;
+                        for (IU* req_iu : required_vec) {
+                            if (getColumnIndex(req_iu->name) == consecutive_indices[k]) {
+                                col_iu = req_iu;
+                                break;
+                            }
+                        }
+                        
+                        type_list += tname(col_iu->type);
+                        var_list += fmt::format("col_{}", col_iu->varname);
+                        index_list += std::to_string(consecutive_indices[k]);
+                    }
+                    
+                    fmt::print("auto [{}] = scan.get_coalesced_column_chunks<{}>(rgid, std::array<unsigned, {}>{{{}}});\n",
+                        var_list, type_list, consecutive_indices.size(), index_list);
+                    
+                    // Skip the columns we just handled
+                    i = j - 1;
+                } else {
+                    // Single column - load normally
                     fmt::print("auto col_{} = scan.get_column_chunk<{}>(rgid, {});\n",
                         iu->varname, tname(iu->type), getColumnIndexExpr(*iu));
                 }
-                else if (getColumnIndexExpr(*iu) == "5" || getColumnIndexExpr(*iu) == "6") {
-                    // For coalesced columns, we will handle them later
-                    fmt::print("auto [col_l_extendedprice15, col_l_discount16] = scan.get_coalesced_column_chunks<double, double>(rgid, {{5, 6}});\n");
-                    break;
-                }
-
-                /*fmt::print("auto col_{} = scan.get_column_chunk<{}>(rgid, {});\n",
-                        iu->varname, tname(iu->type), getColumnIndexExpr(*iu));*/
-
-                
-                   
-
-                   
-                     
-                    
-                
             }
             
 
