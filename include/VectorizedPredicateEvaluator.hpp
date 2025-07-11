@@ -143,29 +143,116 @@ private:
     }
 
 
-    template<typename T>
-    void apply_pred(std::vector<size_t>& sel_vec, unsigned rowgroup, int col_idx,
-                    const pred::ConstVal& rhs, pred::Kind kind) {
+   template<typename T>
+void apply_pred(std::vector<size_t>& sel_vec, unsigned rowgroup, int col_idx,
+                const pred::ConstVal& rhs, pred::Kind kind) {
+    const auto* chunk = scan.get_column_chunk(rowgroup, col_idx);
+    T constant = *reinterpret_cast<const T*>(rhs.val);
 
-        /*if (chunk->encoding == EncodingKind::DICTIONARY && std::is_same_v<T, std::string_view>) {
-            apply_pred_dict(sel_vec, rowgroup, col_idx, rhs, kind);
+    std::vector<size_t> new_sel_vec;
+
+    // First case: Bitpacking (only if fixed-width type)
+    if constexpr (!p2c::type_tag<T>::is_variable_size) {
+        
+        if (chunk->encoding == pqlite::PQLEncoding::Bitpacking) {
+            std::cout << "Applying bitpacking filter for type: " << type_name(chunk->type) << std::endl;
+            auto* page = reinterpret_cast<const pqlite::BitpackedPage<T>*>(chunk->data);
+            filter_bit<T>(page, kind, constant, sel_vec, new_sel_vec);
+            sel_vec = std::move(new_sel_vec);
             return;
-        }*/
-        const auto* chunk = scan.get_column_chunk(rowgroup, col_idx);
-        auto column = pqlite::PQLColumnCompression<T>::decompress(chunk->data, chunk->size_bytes, chunk->encoding);
+        }
+    }
 
-        T constant = *reinterpret_cast<T*>(rhs.val);
+    // Second case: Dictionary (only for strings)
+    if constexpr (p2c::type_tag<T>::tag == p2c::Type::String) {
+        
+        if (chunk->encoding == pqlite::PQLEncoding::Dictionary) {
+            std::cout << "Applying dictionary filter for type: " << type_name(chunk->type) << std::endl;
+            auto* page = reinterpret_cast<const pqlite::DictionaryPage<T>*>(chunk->data);
+            filter_dic(page, kind, constant, sel_vec, new_sel_vec);
+            sel_vec = std::move(new_sel_vec);
+            return;
+        }
+    }
 
-        std::vector<size_t> new_sel_vec;
+    // Fallback: Generic decompression and filtering
+    std::cout << "Applying generic decompression filter for type: "  << type_name(chunk->type) << std::endl;
+    auto column = pqlite::PQLColumnCompression<T>::decompress(chunk->data, chunk->size_bytes, chunk->encoding);
+    for (size_t idx : sel_vec) {
+        T val = column[idx];
+        if (compare(val, constant, kind)) {
+            new_sel_vec.push_back(idx);
+        }
+    }
+
+    sel_vec = std::move(new_sel_vec);
+}
+
+
+
+    template<typename T>
+    void filter_bit(const pqlite::BitpackedPage<T>* page,
+                    pred::Kind kind,
+                    T constant,
+                    const std::vector<size_t>& sel_vec,
+                    std::vector<size_t>& out_indices) {
+        using bucket = typename pqlite::BitpackedPage<T>::bucket;
+        const bucket* data = page->data;
+        unsigned bits = page->bits_per_value;
+        size_t values_per_bucket = sizeof(bucket) * 8 / bits;
+        bucket mask = (static_cast<bucket>(1) << bits) - 1;
+        T ref = page->reference;
+
         for (size_t idx : sel_vec) {
-            T val = column[idx];
+            size_t i = idx / values_per_bucket;
+            size_t j = idx % values_per_bucket;
+            bucket b = data[i];
+
+            T val;
+            if constexpr (std::is_same_v<T, p2c::date>) {
+                val.value = static_cast<int32_t>((b >> (j * bits)) & mask) + ref.value;
+            } else {
+                val = static_cast<T>((b >> (j * bits)) & mask) + ref;
+            }
+
+
             if (compare(val, constant, kind)) {
-                new_sel_vec.push_back(idx);
+                out_indices.push_back(idx);
             }
         }
-
-        sel_vec = std::move(new_sel_vec);
     }
+
+
+    void filter_dic(const pqlite::DictionaryPage<std::string_view>* page,
+                    pred::Kind kind,
+                    const std::string_view& constant,
+                    const std::vector<size_t>& sel_vec,
+                    std::vector<size_t>& out_indices) {
+        auto* dict = page->values();
+        auto* offsets = page->offsets();
+
+        for (size_t idx : sel_vec) {
+            uint16_t dict_idx = dict[idx];
+            std::string_view val(reinterpret_cast<const char*>(page->data + offsets[dict_idx]),
+                                offsets[dict_idx + 1] - offsets[dict_idx]);
+            if (compare(val, constant, kind)) {
+                out_indices.push_back(idx);
+            }
+        }
+    }
+
+    inline const char* type_name(p2c::Type type) {
+        using enum p2c::Type;  // C++20 style (or remove this and use full names)
+        switch (type) {
+            case Integer: return "Integer";
+            case Double: return "Double";
+            case Char: return "Char";
+            case String: return "String";
+            case Date: return "Date";
+            default: return "Unknown";
+        }
+    }
+
 
     
     template <typename T>
