@@ -209,9 +209,9 @@ struct VectorScan : public Operator {
 
                 
 
-                fmt::print("auto chunk_infos_{} = scan.get_chunk_info(rgid, {});\n", iu->varname,  getColumnIndexExpr(*iu) );
+                //fmt::print("auto chunk_infos_{} = scan.get_chunk_info(rgid, {});\n", iu->varname,  getColumnIndexExpr(*iu) );
 
-                fmt::print("std::cout  << \" relName = \"<< \"{}\" << \" rgid = \"<< rgid  << \" column_index = \"<< chunk_infos_{}.column_index << \" file_offset = \" << chunk_infos_{}.file_offset << \" size =  \" << chunk_infos_{}.size << std::endl;\n",relName,iu->varname,iu->varname,iu->varname);
+                //fmt::print("std::cout  << \" relName = \"<< \"{}\" << \" rgid = \"<< rgid  << \" column_index = \"<< chunk_infos_{}.column_index << \" file_offset = \" << chunk_infos_{}.file_offset << \" size =  \" << chunk_infos_{}.size << std::endl;\n",relName,iu->varname,iu->varname,iu->varname);
 
                 
 
@@ -233,10 +233,10 @@ struct VectorScan : public Operator {
            
 
 
-            fmt::print("auto infos = scan.get_chunk_infos(rgid, std::array<unsigned, 2>{{5, 6}});\n");
+            /*fmt::print("auto infos = scan.get_chunk_infos(rgid, std::array<unsigned, 2>{{5, 6}});\n");
 
             fmt::print(" auto ranges = scan.coalesce_ranges(infos);\n" );
-            fmt::print(" scan.collect_pages(ranges[0].first, ranges[0].second);\n" );
+            fmt::print(" scan.collect_pages(ranges[0].first, ranges[0].second);\n" );*/
 
 
              //fmt::print("std::cout  << \" Total distinct 4KB pages accessed: = \"<< scan.accessed_pages.size()  << std::endl;\n");
@@ -293,7 +293,7 @@ struct VectorScan : public Operator {
                     }
                 }
                 
-                if (consecutive_indices.size() > 1) {
+                if (consecutive_indices.size() > 10000) {
                     // Generate coalesced column loading for consecutive columns
                     std::string type_list;
                     std::string var_list;
