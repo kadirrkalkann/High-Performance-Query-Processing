@@ -172,6 +172,8 @@ struct VectorScan : public Operator {
 
 
         genBlock(fmt::format("parallel_for(BlockedRange{{0, db.num_rowgroups(\"{}\")}}, [&](BlockedRange rowgroups)", relName), [&] {
+
+            //fmt::print("std::cout  << \" totalrowgouprs = \"<< db.num_rowgroups(\"{}\")  << std::endl;\n",relName);
              
 
               fmt::print("auto& localStringBuffer = {}.local();\n", globalStringBuffer);
@@ -252,7 +254,6 @@ struct VectorScan : public Operator {
                     
                     fmt::print("EvaluatedPredicate predResult = evaluator.evaluateAllPredicates(rgid);\n");
                     fmt::print(" const std::vector<size_t>& sel_vec = predResult.selected_indices;\n");
-
                      genBlock("if (sel_vec.empty())", [&] {
                         //fmt::print("std::cout  << \" empty = \"<<  std::endl;\n");
                         fmt::print("continue;\n");
@@ -260,6 +261,8 @@ struct VectorScan : public Operator {
 
 
                     });
+
+                     
 
 
                 }
@@ -328,6 +331,7 @@ struct VectorScan : public Operator {
                         iu->varname, tname(iu->type), getColumnIndexExpr(*iu));
                 }
             }
+
             
 
             if (!predicates.empty()) {

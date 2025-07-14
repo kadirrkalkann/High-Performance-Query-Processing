@@ -93,20 +93,21 @@ public:
     // access a specific column chunk by index
     // returns a pointer to the PQLColumnChunk structure within this row group
     [[nodiscard]] const PQLColumnChunk* column_chunk_at(size_t i) const {
-        auto offsets_ptr = reinterpret_cast<const unsigned*>(data + offsets.chunk_offsets);
+        auto offsets_ptr = reinterpret_cast<const size_t*>(data + offsets.chunk_offsets);
         auto chunk_base  = data + offsets.chunk_data;
 
         size_t start = offsets_ptr[i];
+       
         return reinterpret_cast<const PQLColumnChunk*>(chunk_base + start);
     }
 
     // get [offset, size] of a chunk relative to chunk_data
-    [[nodiscard]] std::pair<size_t, size_t> chunk_relative_offset_and_size(size_t i) const {
+    /*[[nodiscard]] std::pair<size_t, size_t> chunk_relative_offset_and_size(size_t i) const {
         auto offsets_ptr = reinterpret_cast<const unsigned*>(data + offsets.chunk_offsets);
         size_t start = offsets_ptr[i];
         size_t end   = offsets_ptr[i + 1];
         return {start, end - start};
-    }
+    }*/
 
     // iterator over column chunks
     struct ColumnChunkIterator {
@@ -151,49 +152,71 @@ public:
         detail::align<PQLRowGroup>(cursor);
         auto group_ptr = reinterpret_cast<PQLRowGroup*>(cursor);
         group_ptr->columns = columns.size();
-        group_ptr->rows = rows; // set later
-
+        group_ptr->rows = rows;
+    
         // offsets array:
         // we store (columns+1) offsets, where offsets[i] points to the start of chunk i
         // within chunk_data. offsets[0] = 0 by definition.
-        auto offsets_ptr = reinterpret_cast<unsigned*>(group_ptr->data);
+        auto offsets_ptr = reinterpret_cast<size_t*>(group_ptr->data);
         detail::align<unsigned>(offsets_ptr);
-
+    
         offsets_ptr[0] = 0;
-
+    
         // write out column chunks
         auto chunk_data_start = reinterpret_cast<std::byte*>(offsets_ptr + (columns.size() + 1));
         detail::align<PQLColumnChunk>(chunk_data_start);
-
+        
+        constexpr size_t kPageSize = 4096;
+        
         auto chunk_data_ptr = chunk_data_start;
-        unsigned current_offset = 0;
-
+    
         for (size_t i = 0; i < columns.size(); ++i) {
-            // write PQLColumnChunk header
+            // Align chunk_data_ptr to 4KB page boundary
+            std::byte* aligned_ptr = reinterpret_cast<std::byte*>(
+                detail::round_to_next<kPageSize>(reinterpret_cast<size_t>(chunk_data_ptr))
+            );
+            
+            // Update pointer to aligned location
+            chunk_data_ptr = aligned_ptr;
+    
+            // Write PQLColumnChunk at aligned location
             auto chunk_ptr = reinterpret_cast<PQLColumnChunk*>(chunk_data_ptr);
-            detail::align<PQLColumnChunk>(chunk_ptr);
-
-            // write chunk data using the provided writer
+    
+            // Write chunk data using the provided writer
             columns[i](*chunk_ptr);
-
-            // advance pointers
-            auto chunk_total_size = static_cast<unsigned>(detail::round_to_next<alignof(PQLColumnChunk)>(sizeof(PQLColumnChunk) + chunk_ptr->size_bytes));
-
-            current_offset += chunk_total_size;
+    
+            // NOW store the offset to this chunk (relative to chunk_data_start)
+            // offsets[i] points to chunk i, so we set offsets[i] not offsets[i+1]
+            offsets_ptr[i] = static_cast<unsigned>(chunk_data_ptr - chunk_data_start);
+    
+            // Calculate full size and align to chunk alignment
+            size_t chunk_total_size = sizeof(PQLColumnChunk) + chunk_ptr->size_bytes;
+            chunk_total_size = detail::round_to_next<alignof(PQLColumnChunk)>(chunk_total_size);
+    
+            // Debug output
+            std::cout << "Chunk " << i << " at " << static_cast<void*>(chunk_ptr)
+                      << " offset=" << offsets_ptr[i]
+                      << " size_bytes=" << chunk_ptr->size_bytes << std::endl;
+    
+            // Update for next iteration
             chunk_data_ptr += chunk_total_size;
-            offsets_ptr[i + 1] = current_offset;
         }
-
+        
+        // Set the final offset (points past the last chunk)
+        offsets_ptr[columns.size()] = static_cast<unsigned>(chunk_data_ptr - chunk_data_start);
+    
         // update cursor
         cursor = chunk_data_ptr;
-
+    
         // set offsets in the row group
         auto base_byte = reinterpret_cast<std::byte*>(group_ptr->data);
         group_ptr->offsets.chunk_offsets = reinterpret_cast<std::byte*>(offsets_ptr) - base_byte;
         group_ptr->offsets.chunk_data    = reinterpret_cast<std::byte*>(chunk_data_start) - base_byte;
-
+    
         return *group_ptr;
     }
+
+    
 
     // static size_t estimateOnDiskSize(std::span<const PQLInMemoryColumnChunk> columns) {
     //     size_t total = (columns.size() + 1) * sizeof(unsigned);
