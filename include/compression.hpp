@@ -143,38 +143,18 @@ struct BitpackedPage {
         page->bits_per_value = bits_per_value;
 
         // pack values into buckets
-        //auto* src = reinterpret_cast<T*>(input.data());
+        auto* src = reinterpret_cast<T*>(input.data());
         auto* dst = page->data;
         // TODO this algorithm can be implemented much more efficiently
-        // SIMD region for uint8_t compression
-   
-        const __m128i ref_vec = _mm_set1_epi8(static_cast<char>(stats.min));
-        auto* src = reinterpret_cast<const uint8_t*>(input.data());
-
         for (unsigned i = 0; i < buckets; ++i) {
-            bucket packed = 0;
-            const size_t base = i * values_per_bucket;
-            size_t limit = std::min(values_per_bucket, static_cast<unsigned>(input.size() - base));
-
-            uint8_t tmp[16] = {};
-            if (limit >= 16) {
-                __m128i in = _mm_loadu_si128(reinterpret_cast<const __m128i*>(src + base));
-                __m128i diff = _mm_sub_epi8(in, ref_vec);
-                _mm_storeu_si128(reinterpret_cast<__m128i*>(tmp), diff);
-            } else {
-                for (size_t j = 0; j < limit; ++j) {
-                    tmp[j] = src[base + j] - stats.min;
+            bucket value = 0;
+            for (unsigned j = 0; j < values_per_bucket; ++j) {
+                if (i * values_per_bucket + j < input.size()) {
+                    value |= static_cast<bucket>(src[i * values_per_bucket + j] - page->reference) << (j * bits_per_value);
                 }
             }
-
-            // Bit-pack values manually into bucket
-            for (unsigned j = 0; j < limit; ++j) {
-                packed |= static_cast<bucket>(tmp[j]) << (j * bits_per_value);
-            }
-
-            dst[i] = packed;
+            dst[i] = value;
         }
-    
 
         return result_size;
     }
@@ -216,6 +196,7 @@ struct BitpackedPage {
         return result;
     }
 };
+
 
 ////////////////////////////////////////////////////////////////////////////////
 ///  dictionary encoding
