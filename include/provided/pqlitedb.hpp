@@ -10,6 +10,8 @@
 #include "pqlite.hpp"
 #include "types.hpp"
 #include "predicate.hpp"
+#include "encoding.hpp"
+
 
 namespace p2c {
 
@@ -125,23 +127,21 @@ public:
         size_t file_offset;
         size_t size;
         const std::byte* chunk_data_base; 
+        pqlite::PQLEncoding encoding;
     };
 
     ChunkInfo get_chunk_info(unsigned rowgroup, unsigned col) const {
         auto& file = db_.get_table(table_);
         auto& rg = file.getRowGroup(rowgroup);
-        auto& footer = file.getFooter();
 
-        auto [rel_chunk_offset, size] = rg.chunk_relative_offset_and_size(col);
-        size_t row_group_offset = footer.row_group_file_offset(rowgroup);
-
-        // Calculate the absolute file offset for this chunk
-        size_t file_offset = row_group_offset + rel_chunk_offset;
-        
-        // Get the actual chunk pointer to access its data
         const auto* chunk = rg.column_chunk_at(col);
-        
-        return {col, file_offset, size, chunk->data};
+
+        // The chunk pointer points to the full PQLColumnChunk
+        size_t file_offset = static_cast<size_t>(
+            reinterpret_cast<const std::byte*>(chunk) - reinterpret_cast<const std::byte*>(&file)
+        );
+
+        return {col, file_offset, chunk->size_bytes, chunk->data, chunk->encoding};
     }
 
     std::vector<ChunkInfo> get_chunk_infos(unsigned rowgroup, std::span<const unsigned> columns) const {
@@ -153,32 +153,7 @@ public:
         return out;
     }
 
-    /*template <typename... Types>
-    std::tuple<DataColumn<Types>...> decompress_columns_from_block(
-        unsigned rowgroup,
-        const std::vector<ChunkInfo>& infos,
-        size_t base_offset,
-        const std::byte* full_block) const {
-        
-        return decompress_impl<Types...>(rowgroup, infos, base_offset, full_block, std::index_sequence_for<Types...>{});
-    }
-
-    template <typename... Types, std::size_t... Is>
-    std::tuple<DataColumn<Types>...> decompress_impl(
-        unsigned rowgroup,
-        const std::vector<ChunkInfo>& infos,
-        size_t base_offset,
-        const std::byte* full_block,
-        std::index_sequence<Is...>) const {
-
-        return std::make_tuple(
-            pqlite::PQLColumnCompression<Types>::decompress(
-                full_block + (infos[Is].file_offset - base_offset),
-                infos[Is].size,
-                get_column_chunk(rowgroup, infos[Is].column_index)->encoding
-            )...
-        );
-    }*/
+    
 
    std::vector<std::pair<size_t, size_t>> coalesce_ranges(std::vector<ChunkInfo> infos, size_t max_gap = 4096) const{
         std::sort(infos.begin(), infos.end(), [](const auto& a, const auto& b) {
@@ -238,8 +213,20 @@ public:
                 [[maybe_unused]] std::byte b = touch_ptr[i];
             }
 
+            /*for (const auto& info : chunk_infos) {
+                std::cout << "Col: " << info.column_index
+                        << ", file_offset: " << info.file_offset
+                        << ", base_offset: " << start_offset
+                        << ", rel_offset: " << (info.file_offset - start_offset)
+                        << ", size: " << info.size
+                        << ", full_block: " << full_block
+                        << std::endl;
+
+            
+            }*/
+
             // Step 4: Decompress each column using original offset from start_offset
-            return decompress_impl<Types...>(rowgroup, chunk_infos, start_offset, full_block, std::index_sequence_for<Types...>{});
+            return decompress_impl1<Types...>(rowgroup, chunk_infos, start_offset, full_block, std::index_sequence_for<Types...>{});
         }
 
         template <typename... Types, std::size_t... Is>
@@ -252,9 +239,49 @@ public:
 
             return std::make_tuple(
                 pqlite::PQLColumnCompression<Types>::decompress(
-                    reinterpret_cast<const std::byte*>(get_column_chunk(rowgroup, infos[Is].column_index)->data),
+                    full_block + (infos[Is].file_offset - base_offset),
                     infos[Is].size,
                     get_column_chunk(rowgroup, infos[Is].column_index)->encoding
+                )...
+            );
+        }
+
+         template <typename... Types, std::size_t... Is>
+        std::tuple<DataColumn<Types>...> decompress_impl1(
+            unsigned rowgroup,
+            const std::vector<ChunkInfo>& infos,
+            size_t base_offset,
+            const std::byte* full_block,
+            std::index_sequence<Is...>) const {
+
+            //std::cout << "Decompressing " << sizeof...(Types) << " columns from coalesced block:\n";
+
+            /*(void)std::initializer_list<int>{
+                (
+                    [&]() {
+                        const size_t rel_offset = infos[Is].file_offset - base_offset;
+                        const std::byte* coalesced_ptr = full_block + rel_offset;
+                        const std::byte* original_ptr = reinterpret_cast<const std::byte*>(
+                            get_column_chunk(rowgroup, infos[Is].column_index)->data);
+
+                        std::cout << "  [Col " << infos[Is].column_index << "]\n"
+                                << "    rel_offset      : " << rel_offset << "\n"
+                                << "    coalesced_ptr   : " << static_cast<const void*>(coalesced_ptr) << "\n"
+                                << "    original_ptr    : " << static_cast<const void*>(original_ptr) << "\n"
+                                << "    size            : " << infos[Is].size << "\n"
+                                << "    encoding        : " << static_cast<int>(infos[Is].encoding) << "\n"
+                                << std::endl;
+                    }(), 0
+                )...
+            };*/
+
+            return std::make_tuple(
+                pqlite::PQLColumnCompression<Types>::decompress(
+                    reinterpret_cast<const pqlite::PQLColumnChunk*>(
+                        full_block + (infos[Is].file_offset - base_offset)
+                    )->data,
+                    infos[Is].size,
+                    infos[Is].encoding
                 )...
             );
         }

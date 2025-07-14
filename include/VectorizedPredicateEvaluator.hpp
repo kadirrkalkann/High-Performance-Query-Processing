@@ -155,7 +155,7 @@ void apply_pred(std::vector<size_t>& sel_vec, unsigned rowgroup, int col_idx,
     if constexpr (!p2c::type_tag<T>::is_variable_size) {
         
         if (chunk->encoding == pqlite::PQLEncoding::Bitpacking) {
-            std::cout << "Applying bitpacking filter for type: " << type_name(chunk->type) << std::endl;
+            //std::cout << "Applying bitpacking filter for type: " << type_name(chunk->type) << std::endl;
             auto* page = reinterpret_cast<const pqlite::BitpackedPage<T>*>(chunk->data);
             filter_bit<T>(page, kind, constant, sel_vec, new_sel_vec);
             sel_vec = std::move(new_sel_vec);
@@ -167,7 +167,7 @@ void apply_pred(std::vector<size_t>& sel_vec, unsigned rowgroup, int col_idx,
     if constexpr (p2c::type_tag<T>::tag == p2c::Type::String) {
         
         if (chunk->encoding == pqlite::PQLEncoding::Dictionary) {
-            std::cout << "Applying dictionary filter for type: " << type_name(chunk->type) << std::endl;
+            //std::cout << "Applying dictionary filter for type: " << type_name(chunk->type) << std::endl;
             auto* page = reinterpret_cast<const pqlite::DictionaryPage<T>*>(chunk->data);
             filter_dic(page, kind, constant, sel_vec, new_sel_vec);
             sel_vec = std::move(new_sel_vec);
@@ -176,7 +176,7 @@ void apply_pred(std::vector<size_t>& sel_vec, unsigned rowgroup, int col_idx,
     }
 
     // Fallback: Generic decompression and filtering
-    std::cout << "Applying generic decompression filter for type: "  << type_name(chunk->type) << std::endl;
+    //std::cout << "Applying generic decompression filter for type: "  << type_name(chunk->type) << std::endl;
     auto column = pqlite::PQLColumnCompression<T>::decompress(chunk->data, chunk->size_bytes, chunk->encoding);
     for (size_t idx : sel_vec) {
         T val = column[idx];
