@@ -123,7 +123,7 @@ struct BitpackedPage {
 
     [[nodiscard]] size_t uncompressed_size() const { return count * sizeof(T); }
 
-     static size_t compress(std::byte* output, std::span<T> input, PQLiteStatistics<T>& stats) {
+      static size_t compress(std::byte* output, std::span<T> input, PQLiteStatistics<T>& stats) {
         auto bucketbits = sizeof(bucket) * 8;
         auto lz = stats.count_lz(stats.max - stats.min);
         assert(lz >= stats.leading_zeros);
@@ -142,57 +142,178 @@ struct BitpackedPage {
         page->buckets = buckets;
         page->bits_per_value = bits_per_value;
 
-        // pack values into buckets
+        // pack values into buckets using SIMD
         auto* src = reinterpret_cast<T*>(input.data());
         auto* dst = page->data;
-        // TODO this algorithm can be implemented much more efficiently
-        for (unsigned i = 0; i < buckets; ++i) {
-            bucket value = 0;
-            for (unsigned j = 0; j < values_per_bucket; ++j) {
-                if (i * values_per_bucket + j < input.size()) {
-                    value |= static_cast<bucket>(src[i * values_per_bucket + j] - page->reference) << (j * bits_per_value);
+        
+        // SIMD-optimized compression
+        if constexpr (sizeof(T) == 4) {
+            // Use AVX2 for 32-bit integers (8 values at once)
+            const __m256i reference_vec = _mm256_set1_epi32(static_cast<int32_t>(page->reference));
+            const size_t simd_width = 8;
+            
+            for (unsigned i = 0; i < buckets; ++i) {
+                bucket value = 0;
+                const size_t base_idx = i * values_per_bucket;
+                
+                // Process up to values_per_bucket elements for this bucket
+                for (unsigned j = 0; j < values_per_bucket; ++j) {
+                    const size_t idx = base_idx + j;
+                    if (idx < input.size()) {
+                        // Use SIMD when we have enough elements
+                        if (j + simd_width <= values_per_bucket && idx + simd_width <= input.size()) {
+                            __m256i values = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(&src[idx]));
+                            __m256i adjusted = _mm256_sub_epi32(values, reference_vec);
+                            
+                            // Extract and pack individual values
+                            alignas(32) int32_t extracted[8];
+                            _mm256_store_si256(reinterpret_cast<__m256i*>(extracted), adjusted);
+                            
+                            for (int k = 0; k < 8 && j + k < values_per_bucket; ++k) {
+                                value |= static_cast<bucket>(extracted[k]) << ((j + k) * bits_per_value);
+                            }
+                            j += 7; // Skip processed elements (loop increment will add 1)
+                        } else {
+                            // Fallback for remaining elements
+                            value |= static_cast<bucket>(src[idx] - page->reference) << (j * bits_per_value);
+                        }
+                    }
                 }
+                dst[i] = value;
             }
-            dst[i] = value;
+        } else if constexpr (sizeof(T) == 8) {
+            // Use AVX2 for 64-bit integers (4 values at once)
+            const __m256i reference_vec = _mm256_set1_epi64x(static_cast<int64_t>(page->reference));
+            const size_t simd_width = 4;
+            
+            for (unsigned i = 0; i < buckets; ++i) {
+                bucket value = 0;
+                const size_t base_idx = i * values_per_bucket;
+                
+                for (unsigned j = 0; j < values_per_bucket; ++j) {
+                    const size_t idx = base_idx + j;
+                    if (idx < input.size()) {
+                        if (j + simd_width <= values_per_bucket && idx + simd_width <= input.size()) {
+                            __m256i values = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(&src[idx]));
+                            __m256i adjusted = _mm256_sub_epi64(values, reference_vec);
+                            
+                            alignas(32) int64_t extracted[4];
+                            _mm256_store_si256(reinterpret_cast<__m256i*>(extracted), adjusted);
+                            
+                            for (int k = 0; k < 4 && j + k < values_per_bucket; ++k) {
+                                value |= static_cast<bucket>(extracted[k]) << ((j + k) * bits_per_value);
+                            }
+                            j += 3; // Skip processed elements
+                        } else {
+                            value |= static_cast<bucket>(src[idx] - page->reference) << (j * bits_per_value);
+                        }
+                    }
+                }
+                dst[i] = value;
+            }
+        } else {
+            // Fallback for other sizes
+            for (unsigned i = 0; i < buckets; ++i) {
+                bucket value = 0;
+                for (unsigned j = 0; j < values_per_bucket; ++j) {
+                    if (i * values_per_bucket + j < input.size()) {
+                        value |= static_cast<bucket>(src[i * values_per_bucket + j] - page->reference) << (j * bits_per_value);
+                    }
+                }
+                dst[i] = value;
+            }
         }
 
         return result_size;
     }
 
-    /// TODO you can change this implementation, including the interface.
-    /// anything that does not change the file format is fine.
+    /// SIMD-optimized decompression
     p2c::DataColumn<T> decompress() const {
         auto bucketbits = sizeof(bucket) * 8;
         auto values_per_bucket = bucketbits / bits_per_value;
         auto result_size = count * sizeof(T);
         p2c::DataColumn<T> result(result_size);
         bucket mask = (static_cast<bucket>(1) << bits_per_value) - 1;
-        
+        auto* src = data;
         auto* dst = result.data();
-        const __m128i ref_vec = _mm_set1_epi8(static_cast<char>(reference));
 
-        for (unsigned i = 0; i < buckets; ++i) {
-            bucket b = data[i];
-            size_t base = i * values_per_bucket;
-            size_t values_left = std::min(values_per_bucket, count - base);
-            size_t j = 0;
-
-            // SIMD part: process in chunks of 16
-            for (; j + 15 < values_left; j += 16) {
-                uint8_t values[16];
-                for (unsigned k = 0; k < 16; ++k) {
-                    values[k] = static_cast<T>((b >> ((j + k) * bits_per_value)) & mask);
+        if constexpr (sizeof(T) == 4) {
+            // Use AVX2 for 32-bit integers
+            const __m256i reference_vec = _mm256_set1_epi32(static_cast<int32_t>(reference));
+            const __m256i mask_vec = _mm256_set1_epi32(static_cast<int32_t>(mask));
+            const size_t simd_width = 8;
+            
+            for (unsigned i = 0; i < buckets; ++i) {
+                const bucket current_bucket = src[i];
+                const size_t base_idx = i * values_per_bucket;
+                
+                // Process elements in SIMD batches when possible
+                unsigned j = 0;
+                while (j + simd_width <= values_per_bucket && base_idx + j + simd_width <= count) {
+                    alignas(32) int32_t extracted[8];
+                    
+                    // Extract values from bucket
+                    for (int k = 0; k < 8; ++k) {
+                        extracted[k] = static_cast<int32_t>((current_bucket >> ((j + k) * bits_per_value)) & mask);
+                    }
+                    
+                    // Load extracted values and add reference using SIMD
+                    __m256i values = _mm256_load_si256(reinterpret_cast<const __m256i*>(extracted));
+                    __m256i result_vals = _mm256_add_epi32(values, reference_vec);
+                    
+                    // Store result
+                    _mm256_storeu_si256(reinterpret_cast<__m256i*>(&dst[base_idx + j]), result_vals);
+                    j += 8;
                 }
-                __m128i v = _mm_loadu_si128(reinterpret_cast<__m128i*>(values));
-                v = _mm_add_epi8(v, ref_vec);  // Add reference value
-                _mm_storeu_si128(reinterpret_cast<__m128i*>(&dst[base + j]), v);
+                
+                // Handle remaining elements
+                while (j < values_per_bucket && base_idx + j < count) {
+                    dst[base_idx + j] = static_cast<T>((current_bucket >> (j * bits_per_value)) & mask) + reference;
+                    ++j;
+                }
             }
-
-            // Scalar part: remaining <16 values
-            for (; j < values_left; ++j) {
-                dst[base + j] = static_cast<T>((b >> (j * bits_per_value)) & mask) + reference;
+        } else if constexpr (sizeof(T) == 8) {
+            // Use AVX2 for 64-bit integers
+            const __m256i reference_vec = _mm256_set1_epi64x(static_cast<int64_t>(reference));
+            const __m256i mask_vec = _mm256_set1_epi64x(static_cast<int64_t>(mask));
+            const size_t simd_width = 4;
+            
+            for (unsigned i = 0; i < buckets; ++i) {
+                const bucket current_bucket = src[i];
+                const size_t base_idx = i * values_per_bucket;
+                
+                unsigned j = 0;
+                while (j + simd_width <= values_per_bucket && base_idx + j + simd_width <= count) {
+                    alignas(32) int64_t extracted[4];
+                    
+                    for (int k = 0; k < 4; ++k) {
+                        extracted[k] = static_cast<int64_t>((current_bucket >> ((j + k) * bits_per_value)) & mask);
+                    }
+                    
+                    __m256i values = _mm256_load_si256(reinterpret_cast<const __m256i*>(extracted));
+                    __m256i result_vals = _mm256_add_epi64(values, reference_vec);
+                    
+                    _mm256_storeu_si256(reinterpret_cast<__m256i*>(&dst[base_idx + j]), result_vals);
+                    j += 4;
+                }
+                
+                // Handle remaining elements
+                while (j < values_per_bucket && base_idx + j < count) {
+                    dst[base_idx + j] = static_cast<T>((current_bucket >> (j * bits_per_value)) & mask) + reference;
+                    ++j;
+                }
+            }
+        } else {
+            // Fallback for other sizes or when SIMD is not beneficial
+            for (unsigned i = 0; i < buckets; ++i) {
+                for (unsigned j = 0; j < values_per_bucket; ++j) {
+                    if (i * values_per_bucket + j < count) {
+                        dst[i * values_per_bucket + j] = static_cast<T>((src[i] >> (j * bits_per_value)) & mask) + reference;
+                    }
+                }
             }
         }
+
         return result;
     }
 };

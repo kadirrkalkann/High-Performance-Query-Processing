@@ -202,16 +202,14 @@ struct VectorScan : public Operator {
 
         genBlock("for (size_t rgid = rowgroups.begin; rgid < rowgroups.end; ++rgid)", [&] {
 
-            if (!predicates.empty()) {
-
 
             for (IU* iu : required) {
 
                 
 
-                //fmt::print("auto chunk_infos_{} = scan.get_chunk_info(rgid, {});\n", iu->varname,  getColumnIndexExpr(*iu) );
+                //fmt::print("auto chunk_infos_{} = scan.get_chunk_info_new(rgid, {});\n", iu->varname,  getColumnIndexExpr(*iu) );
 
-                //fmt::print("std::cout  << \" relName = \"<< \"{}\" << \" rgid = \"<< rgid  << \" column_index = \"<< chunk_infos_{}.column_index << \" file_offset = \" << chunk_infos_{}.file_offset << \" size =  \" << chunk_infos_{}.size << std::endl;\n",relName,iu->varname,iu->varname,iu->varname);
+                //fmt::print("std::cout  << \" relName = \"<< \"{}\" << \" rgid = \"<< rgid << \" col = \"<< {}  << \" chunk_ptr = \"<< chunk_infos_{}.chunk_ptr << \" start = \" << chunk_infos_{}.start << \" chunk_base =  \" << chunk_infos_{}.chunk_base << \" size =  \" << chunk_infos_{}.size << std::endl;\n",relName, getColumnIndexExpr(*iu), iu->varname,iu->varname,iu->varname, iu->varname, iu->varname    );
 
                 
 
@@ -224,6 +222,11 @@ struct VectorScan : public Operator {
                      
                 
             }
+
+            if (!predicates.empty()) {
+
+
+            
 
             
 
