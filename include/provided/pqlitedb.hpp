@@ -138,7 +138,79 @@ public:
             return {reinterpret_cast<size_t>(chunk_ptr), start, reinterpret_cast<size_t>(chunk_base), chunk_ptr->size_bytes};
         }
 
-    struct ChunkInfo {
+
+       // New coalesced column chunks function
+    template<typename... Types>
+    [[gnu::always_inline]] std::tuple<DataColumn<Types>...> get_coalesced_column_chunks(
+        unsigned rowgroup, 
+        std::array<unsigned, sizeof...(Types)> col_indices) const {
+        
+        auto& pqlfile = db_.get_table(table_);
+        const auto& rowgroup_ref = pqlfile.getRowGroup(rowgroup);
+        
+        
+        
+        
+        return get_contiguous_columns<Types...>(rowgroup_ref, col_indices);
+        
+    }
+
+private:
+    template<typename... Types>
+    std::tuple<DataColumn<Types>...> get_contiguous_columns(
+        const pqlite::PQLRowGroup& rowgroup_ref,
+        const std::array<unsigned, sizeof...(Types)>& col_indices) const {
+        
+        // Get the memory range that spans all requested columns
+        const auto* first_chunk = rowgroup_ref.column_chunk_at(col_indices[0]);
+        const auto* last_chunk = rowgroup_ref.column_chunk_at(col_indices.back());
+        
+        // Calculate the total memory range
+        const std::byte* start_ptr = reinterpret_cast<const std::byte*>(first_chunk);
+        const std::byte* end_ptr = reinterpret_cast<const std::byte*>(last_chunk) + 
+                                  sizeof(pqlite::PQLColumnChunk) + last_chunk->size_bytes;
+        
+        // Touch the memory range to ensure it's paged in
+        // This is a hint to the OS to load the pages
+        size_t total_size = end_ptr - start_ptr;
+        volatile const std::byte* touch_ptr = start_ptr;
+        for (size_t offset = 0; offset < total_size; offset += 4096) {
+            // Touch each page to ensure it's loaded
+            [[maybe_unused]] volatile auto dummy = *(touch_ptr + offset);
+        }
+        // Touch the last byte as well
+        [[maybe_unused]] volatile auto dummy = *(end_ptr - 1);
+        
+        // Now decompress each column
+        return decompress_columns<Types...>(rowgroup_ref, col_indices, std::index_sequence_for<Types...>{});
+    }
+    
+    
+    
+    template<typename... Types, size_t... Is>
+    std::tuple<DataColumn<Types>...> decompress_columns(
+        const pqlite::PQLRowGroup& rowgroup_ref,
+        const std::array<unsigned, sizeof...(Types)>& col_indices,
+        std::index_sequence<Is...>) const {
+        
+        return std::make_tuple(
+            decompress_single_column<Types>(rowgroup_ref, col_indices[Is])...
+        );
+    }
+    
+    template<typename T>
+    DataColumn<T> decompress_single_column(const pqlite::PQLRowGroup& rowgroup_ref, unsigned col_idx) const {
+        const auto* chunk = rowgroup_ref.column_chunk_at(col_idx);
+        return pqlite::PQLColumnCompression<T>::decompress(chunk->data, chunk->size_bytes, chunk->encoding);
+    }
+
+
+
+// Usage example:
+// auto [col_suppkey, col_name, col_address] = scan.get_coalesced_column_chunks<int32_t, std::string_view, std::string_view>(
+//     rgid, std::array<unsigned, 3>{0, 1, 2});
+
+    /*struct ChunkInfo {
         size_t column_index;
         size_t file_offset;
         size_t size;
@@ -206,11 +278,11 @@ public:
             // Step 1: Gather chunk infos in original order
             auto chunk_infos = get_chunk_infos(rowgroup, std::span<const unsigned>(col_indices));
 
-            /*for (const auto& info : chunk_infos) {
+            for (const auto& info : chunk_infos) {
                 std::cout << "Column " << info.column_index
                         << " | offset = " << info.file_offset
                         << " | size = " << info.size << std::endl;
-            }*/
+            }
 
             // Step 2: Compute contiguous block range directly (no sort needed)
             size_t start_offset = chunk_infos.front().file_offset;
@@ -229,7 +301,7 @@ public:
                 [[maybe_unused]] std::byte b = touch_ptr[i];
             }
 
-            /*for (const auto& info : chunk_infos) {
+            for (const auto& info : chunk_infos) {
                 std::cout << "Col: " << info.column_index
                         << ", file_offset: " << info.file_offset
                         << ", base_offset: " << start_offset
@@ -239,7 +311,7 @@ public:
                         << std::endl;
 
             
-            }*/
+            }
 
             // Step 4: Decompress each column using original offset from start_offset
             return decompress_impl1<Types...>(rowgroup, chunk_infos, start_offset, full_block, std::index_sequence_for<Types...>{});
@@ -272,7 +344,7 @@ public:
 
             //std::cout << "Decompressing " << sizeof...(Types) << " columns from coalesced block:\n";
 
-            /*(void)std::initializer_list<int>{
+            (void)std::initializer_list<int>{
                 (
                     [&]() {
                         const size_t rel_offset = infos[Is].file_offset - base_offset;
@@ -289,7 +361,7 @@ public:
                                 << std::endl;
                     }(), 0
                 )...
-            };*/
+            };
 
             return std::make_tuple(
                 pqlite::PQLColumnCompression<Types>::decompress(
@@ -313,7 +385,7 @@ public:
         }
     }
 
-    std::set<size_t> accessed_pages;
+    std::set<size_t> accessed_pages;*/
 
 
 

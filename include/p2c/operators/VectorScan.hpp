@@ -296,7 +296,7 @@ struct VectorScan : public Operator {
                     }
                 }
                 
-                if (consecutive_indices.size() > 10000) {
+                if (consecutive_indices.size() > 1) {
                     // Generate coalesced column loading for consecutive columns
                     std::string type_list;
                     std::string var_list;
