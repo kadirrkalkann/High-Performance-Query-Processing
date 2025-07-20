@@ -120,10 +120,26 @@ unsigned rowgroup_size = 64 * 1024)
       chunks[I] = pqlite::ColumnChunkWriter([this, idx](pqlite::PQLColumnChunk &target) {
         auto& out = std::get<I>(this->buffers);
         auto est_output = out.stats.output_size;
+        // DEBUG: Print input size
+        /*std::cout << "Before compression: input.size()=" << out.items.size() 
+        << " bytes=" << (out.items.size() * sizeof(value_t)) << std::endl;*/
+
         auto [bytes, encoding] =
             pqlite::PQLColumnCompression<value_t>::compress(target.data, {out.items}, out.stats);
+
+          // DEBUG: Print compressed size
+        /*std::cout << "After compression: bytes=" << bytes << std::endl;*/
         this->used_encodings[static_cast<unsigned>(encoding)]++;
         target = {.size_bytes = bytes, .encoding = encoding, .type = p2c::type_tag<value_t>::tag};
+
+        
+        // Calculate what the total aligned size should be
+        /*size_t total_aligned = pqlite::detail::round_to_next<4096>(sizeof(pqlite::PQLColumnChunk) + bytes);
+        size_t adjusted_bytes = total_aligned - sizeof(pqlite::PQLColumnChunk);
+
+        target = {.size_bytes = adjusted_bytes, .encoding = encoding, .type = p2c::type_tag<value_t>::tag};*/
+
+
         if (est_output < bytes) {
           std::cout << "  wrote " << bytes << " bytes in " << to_string(encoding) << std::endl
                     << "     vs " << est_output << " uncompressed"

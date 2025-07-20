@@ -124,18 +124,20 @@ public:
 
         struct ChunkInfoNew {
             size_t chunk_ptr;
-            size_t start;
-            size_t chunk_base;
-            size_t size;
+            size_t data_ptr;
+            size_t data_size;
+            size_t total_size;
+
         };
 
         ChunkInfoNew get_chunk_info_new(unsigned rowgroup, unsigned col) const {
             auto& file = db_.get_table(table_);
             auto& rg = file.getRowGroup(rowgroup);
             
-            auto [chunk_ptr, start, chunk_base] = rg.chunk_info(col);
+            auto [chunk_ptr, header_size] = rg.chunk_info(col);
             
-            return {reinterpret_cast<size_t>(chunk_ptr), start, reinterpret_cast<size_t>(chunk_base), chunk_ptr->size_bytes};
+            
+            return {reinterpret_cast<size_t>(chunk_ptr),  reinterpret_cast<size_t>(chunk_ptr->data), chunk_ptr->size_bytes, header_size + chunk_ptr->size_bytes};
         }
 
 
@@ -174,8 +176,15 @@ private:
         // This is a hint to the OS to load the pages
         size_t total_size = end_ptr - start_ptr;
         volatile const std::byte* touch_ptr = start_ptr;
-        for (size_t offset = 0; offset < total_size; offset += 4096) {
+        
+        /*for (size_t offset = 0; offset < total_size; offset += 4096) {
             // Touch each page to ensure it's loaded
+            [[maybe_unused]] volatile auto dummy = *(touch_ptr + offset);
+        }*/
+
+        // Ensure we read every 4KB page boundary
+        for (size_t offset = 0; offset < total_size; offset += 4096) {
+            std::atomic_thread_fence(std::memory_order_acquire);  // Prevent reordering
             [[maybe_unused]] volatile auto dummy = *(touch_ptr + offset);
         }
         // Touch the last byte as well

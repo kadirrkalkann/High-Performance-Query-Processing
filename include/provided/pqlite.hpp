@@ -103,14 +103,16 @@ public:
     }
 
         // Add this to PQLRowGroup class (returns individual values, not ChunkInfoNew)
-    [[nodiscard]] std::tuple<const PQLColumnChunk*, size_t, const std::byte*> chunk_info(size_t i) const {
+    [[nodiscard]] std::tuple<const PQLColumnChunk*, size_t> chunk_info(size_t i) const {
         auto offsets_ptr = reinterpret_cast<const unsigned*>(data + offsets.chunk_offsets);
         auto chunk_base  = data + offsets.chunk_data;
 
         size_t start = offsets_ptr[i];
         auto chunk_ptr = reinterpret_cast<const PQLColumnChunk*>(chunk_base + start);
+
         
-        return {chunk_ptr, start, chunk_base};
+        
+        return {chunk_ptr ,sizeof(PQLColumnChunk) };
     }
 
     // iterator over column chunks
@@ -187,6 +189,12 @@ public:
             current_offset += chunk_total_size;
             chunk_data_ptr += chunk_total_size;
             offsets_ptr[i + 1] = current_offset;
+
+            // Debug output
+            std::cout << "Chunk " << i << " at " << reinterpret_cast<size_t>(chunk_ptr)
+
+                    << " size_bytes=" << chunk_ptr->size_bytes << " chunk_total_size=" << chunk_total_size << std::endl;
+
         }
 
         // update cursor
@@ -210,7 +218,7 @@ public:
 
     //new version with size_t offsets
 
-    static PQLRowGroup& writeAt(std::byte*& cursor, size_t rows, std::span<ColumnChunkWriter> columns) {
+    /*static PQLRowGroup& writeAt(std::byte*& cursor, size_t rows, std::span<ColumnChunkWriter> columns) {
         // layout:
         // [offset array of unsigned (columns+1)]
         // [PQLColumnChunk 1: size_bytes, encoding, data...]
@@ -237,7 +245,10 @@ public:
         
         auto chunk_data_ptr = chunk_data_start;
 
+        auto distinct_column_chunk = 0;
+
         for (size_t i = 0; i < columns.size(); ++i) {
+            distinct_column_chunk+=1;
             // Align chunk_data_ptr to 4KB page boundary
             std::byte* aligned_ptr = reinterpret_cast<std::byte*>(
                 detail::round_to_next<kPageSize>(reinterpret_cast<size_t>(chunk_data_ptr))
@@ -258,16 +269,22 @@ public:
 
             // Calculate full size and align to chunk alignment
             size_t chunk_total_size = sizeof(PQLColumnChunk) + chunk_ptr->size_bytes;
-            chunk_total_size = detail::round_to_next<alignof(PQLColumnChunk)>(chunk_total_size);
+            //chunk_total_size = detail::round_to_next<alignof(PQLColumnChunk)>(chunk_total_size);
+
+            // Calculate full size and align to 4KB page boundary
+            
+            chunk_total_size = detail::round_to_next<kPageSize>(chunk_total_size);  // Use kPageSize instead
 
             // Debug output
-            std::cout << "Chunk " << i << " at " << static_cast<void*>(chunk_ptr)
-                    << " offset=" << offsets_ptr[i]
-                    << " size_bytes=" << chunk_ptr->size_bytes << std::endl;
+            std::cout << "Chunk " << i << " at " << reinterpret_cast<size_t>(chunk_ptr)
+
+                    << " size_bytes=" << chunk_ptr->size_bytes << " chunk_total_size=" << chunk_total_size << std::endl;
 
             // Update for next iteration
             chunk_data_ptr += chunk_total_size;
         }
+
+        //std::cout << "distinct_column_chunk: "<<distinct_column_chunk <<std::endl;
         
         // Set the final offset (points past the last chunk)
         offsets_ptr[columns.size()] = static_cast<unsigned>(chunk_data_ptr - chunk_data_start);
@@ -281,7 +298,118 @@ public:
         group_ptr->offsets.chunk_data    = reinterpret_cast<std::byte*>(chunk_data_start) - base_byte;
 
         return *group_ptr;
+    }*/
+
+
+
+    // 4kb chunk->data alignment.
+
+    static PQLRowGroup& writeAt(std::byte*& cursor, size_t rows, std::span<ColumnChunkWriter> columns) {
+        // layout:
+        // [offset array of unsigned (columns+1)]
+        // [PQLColumnChunk 1: size_bytes, encoding, data...]
+        // [PQLColumnChunk 2: ...]
+        // ...
+        detail::align<PQLRowGroup>(cursor);
+        auto group_ptr = reinterpret_cast<PQLRowGroup*>(cursor);
+        group_ptr->columns = columns.size();
+        group_ptr->rows = rows;
+    
+        // offsets array:
+        // we store (columns+1) offsets, where offsets[i] points to the start of chunk i
+        // within chunk_data. offsets[0] = 0 by definition.
+        auto offsets_ptr = reinterpret_cast<unsigned*>(group_ptr->data);
+        detail::align<unsigned>(offsets_ptr);
+    
+        offsets_ptr[0] = 0;
+    
+        // write out column chunks
+        auto chunk_data_start = reinterpret_cast<std::byte*>(offsets_ptr + (columns.size() + 1));
+        detail::align<PQLColumnChunk>(chunk_data_start);
+        
+        constexpr size_t kPageSize = 4096;
+        
+        auto chunk_data_ptr = chunk_data_start;
+    
+        auto distinct_column_chunk = 0;
+    
+        for (size_t i = 0; i < columns.size(); ++i) {
+            distinct_column_chunk += 1;
+            
+            // Store offset to the chunk start (before alignment)
+            offsets_ptr[i] = static_cast<unsigned>(chunk_data_ptr - chunk_data_start);
+            
+            // Write PQLColumnChunk header at current position
+            auto chunk_ptr = reinterpret_cast<PQLColumnChunk*>(chunk_data_ptr);
+            
+            // Calculate where chunk->data would be
+            auto chunk_data_field_ptr = reinterpret_cast<std::byte*>(chunk_ptr->data);
+            
+            // Align chunk->data to 4KB boundary
+            std::byte* aligned_data_ptr = reinterpret_cast<std::byte*>(
+                detail::round_to_next<kPageSize>(reinterpret_cast<size_t>(chunk_data_field_ptr))
+            );
+            
+            // Calculate padding needed between header and data
+            size_t padding = aligned_data_ptr - chunk_data_field_ptr;
+            
+            // If we need padding, we might need to move the entire chunk
+            if (padding > 0) {
+                // Move chunk_ptr forward so that chunk->data aligns to 4KB
+                chunk_data_ptr = aligned_data_ptr - offsetof(PQLColumnChunk, data);
+                chunk_ptr = reinterpret_cast<PQLColumnChunk*>(chunk_data_ptr);
+                
+                // Update the offset since we moved the chunk
+                offsets_ptr[i] = static_cast<unsigned>(chunk_data_ptr - chunk_data_start);
+            }
+            
+            // Write chunk data using the provided writer
+            columns[i](*chunk_ptr);
+            
+            // Now chunk->data is aligned to 4KB boundary
+            // Calculate total size from chunk start to end of data
+            size_t chunk_total_size = offsetof(PQLColumnChunk, data) + chunk_ptr->size_bytes;
+            
+            // Align the end to prepare for next chunk
+            chunk_total_size = detail::round_to_next<alignof(PQLColumnChunk)>(chunk_total_size);
+            
+            // Debug output
+            std::cout << "Chunk " << i 
+                      << " at " << reinterpret_cast<size_t>(chunk_ptr)
+                      << " data at " << reinterpret_cast<size_t>(chunk_ptr->data)
+                      << " (aligned: " << (reinterpret_cast<size_t>(chunk_ptr->data) % kPageSize == 0 ? "yes" : "no") << ")"
+                      << " size_bytes=" << chunk_ptr->size_bytes 
+                      << " chunk_total_size=" << chunk_total_size << std::endl;
+    
+            // Update for next iteration
+            chunk_data_ptr += chunk_total_size;
+        }
+    
+        //std::cout << "distinct_column_chunk: "<<distinct_column_chunk <<std::endl;
+        
+        // Set the final offset (points past the last chunk)
+        offsets_ptr[columns.size()] = static_cast<unsigned>(chunk_data_ptr - chunk_data_start);
+    
+        // update cursor
+        cursor = chunk_data_ptr;
+    
+        // set offsets in the row group
+        auto base_byte = reinterpret_cast<std::byte*>(group_ptr->data);
+        group_ptr->offsets.chunk_offsets = reinterpret_cast<std::byte*>(offsets_ptr) - base_byte;
+        group_ptr->offsets.chunk_data    = reinterpret_cast<std::byte*>(chunk_data_start) - base_byte;
+    
+        return *group_ptr;
     }
+
+
+
+
+
+
+
+
+
+
 
 };
 

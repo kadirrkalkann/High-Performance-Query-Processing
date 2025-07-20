@@ -209,7 +209,7 @@ struct VectorScan : public Operator {
 
                 //fmt::print("auto chunk_infos_{} = scan.get_chunk_info_new(rgid, {});\n", iu->varname,  getColumnIndexExpr(*iu) );
 
-                //fmt::print("std::cout  << \" relName = \"<< \"{}\" << \" rgid = \"<< rgid << \" col = \"<< {}  << \" chunk_ptr = \"<< chunk_infos_{}.chunk_ptr << \" start = \" << chunk_infos_{}.start << \" chunk_base =  \" << chunk_infos_{}.chunk_base << \" size =  \" << chunk_infos_{}.size << std::endl;\n",relName, getColumnIndexExpr(*iu), iu->varname,iu->varname,iu->varname, iu->varname, iu->varname    );
+                //fmt::print("std::cout  << \" relName = \"<< \"{}\" << \" rgid = \"<< rgid << \" col = \"<< {}  << \" chunk_ptr = \"<< chunk_infos_{}.chunk_ptr << \" data_ptr = \" << chunk_infos_{}.data_ptr  << \" data_size =  \" << chunk_infos_{}.data_size << \" total_size =  \" << chunk_infos_{}.total_size << std::endl;\n",relName, getColumnIndexExpr(*iu), iu->varname,iu->varname,iu->varname, iu->varname, iu->varname , iu->varname    );
 
                 
 
@@ -296,7 +296,7 @@ struct VectorScan : public Operator {
                     }
                 }
                 
-                if (consecutive_indices.size() > 1) {
+                if (consecutive_indices.size() > 100) {
                     // Generate coalesced column loading for consecutive columns
                     std::string type_list;
                     std::string var_list;
