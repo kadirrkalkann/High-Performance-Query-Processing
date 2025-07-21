@@ -13,6 +13,7 @@
 #include <fstream>
 #include <iostream>
 #include <string>
+#include <unordered_map>
 
 #include "json.hpp"
 
@@ -39,6 +40,27 @@ std::string loadFileToString(const std::string& filename) {
     std::ostringstream buffer;
     buffer << file.rdbuf();
     return buffer.str();
+}
+
+// Function to count VectorScans during first pass
+void countVectorScans(const nlohmann::json& op, std::unordered_map<std::string, int>& scanCounts) {
+    const std::string& type = op["operator"];
+    
+    if (type == "tablescan" && TableScan::USE_PQLITE) {
+        std::string tableName = op["tablename"];
+        scanCounts[tableName]++;
+    }
+    
+    // Recursively process child operators
+    if (type == "join") {
+        countVectorScans(op["left"], scanCounts);
+        countVectorScans(op["right"], scanCounts);
+    } else if (type == "groupby" || type == "sort" || type == "map" || 
+               type == "earlyexecution" || type == "select") {
+        if (op.contains("input")) {
+            countVectorScans(op["input"], scanCounts);
+        }
+    }
 }
 
 std::unique_ptr<Operator> translateOperator(const nlohmann::json& op) {
@@ -78,12 +100,47 @@ int main(int argc, char** argv) {
     auto map = UmbraWebInterfaceConnector::getPlan(query);
     auto j = nlohmann::json::parse(map);
     const auto& step = j["optimizersteps"][6]["plan"];
-    auto rootOperator = translateOperator(step["plan"]);
+    
+    // First pass: count VectorScans
+    std::unordered_map<std::string, int> vectorScanCounts;
+    countVectorScans(step["plan"], vectorScanCounts);
+
+    // Set flag in TableScan if we have counts
+    TableScan::hasVectorScanCounts = !vectorScanCounts.empty() && TableScan::USE_PQLITE;
+
+    
+    // Generate code
     fmt::print("#include \"../../includes.hpp\"\n");
     fmt::print("#include \"result.hpp\"\n");
     fmt::print("int main(){{\n");
     fmt::print("UserBenchmarkParameters ubp;\n");
     fmt::print("ubp.largestTable = \"{}\";\n", "lineitem");
+    
+    // Generate VectorScan count declarations
+    if (!vectorScanCounts.empty() && TableScan::USE_PQLITE) {
+        fmt::print("// VectorScan usage count per table\n");
+        fmt::print("static const std::unordered_map<std::string, int> vectorScanCounts = {{\n");
+        
+        bool first = true;
+        for (const auto& [table, count] : vectorScanCounts) {
+            if (!first) fmt::print(",\n");
+            first = false;
+            fmt::print("    {{\"{}\", {}}}", table, count);
+        }
+        
+        fmt::print("\n}};\n\n");
+        
+        // Also generate a comment for clarity
+        fmt::print("// Table scan summary:\n");
+        for (const auto& [table, count] : vectorScanCounts) {
+            fmt::print("// - Table '{}' will be scanned {} time{}\n", 
+                     table, count, count > 1 ? "s" : "");
+        }
+        fmt::print("\n");
+    }
+    
+    // Second pass: generate actual operators
+    auto rootOperator = translateOperator(step["plan"]);
     
     std::unordered_set<IU> outputIus;
     std::string rootName = rootOperator->compile(outputIus);

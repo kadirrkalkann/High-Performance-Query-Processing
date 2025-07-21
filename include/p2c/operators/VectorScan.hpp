@@ -127,15 +127,21 @@ inline Cmp operator>=(const Op& lhs, const Op& rhs) { return Cmp{pred::Kind::Gre
 
 
 struct VectorScan : public Operator {
+
+    // Add pointer to store scan counts
+    const std::unordered_map<std::string, int>* scanCounts;
     // IU storage for all available attributes
     std::vector<IU> attributes;
     // relation name
     std::string relName;
     // Predicates to evaluate
     std::vector<std::unique_ptr<TablePredicateExp>> predicates;
+    //totalvectorscancount
+    int totalScansForThisTable = 0;
 
     // constructor
-    explicit VectorScan(const std::string& relName) : relName(relName) {
+    explicit VectorScan(const std::string& relName) 
+        : relName(relName), scanCounts(nullptr) {
         // get relation info from schema
         auto it = TPCH::schema.find(relName);
         assert(it != TPCH::schema.end());
@@ -143,6 +149,27 @@ struct VectorScan : public Operator {
         // create IUs for all available attributes
         attributes.reserve(rel.size());
         for (auto& att : rel) attributes.emplace_back(IU{att.first, att.second});
+        
+        if (scanCounts && scanCounts->find(relName) != scanCounts->end()) {
+            totalScansForThisTable = scanCounts->at(relName);
+        }
+    }
+
+
+    explicit VectorScan(const std::string& relName, 
+                const std::unordered_map<std::string, int>* counts) 
+        : relName(relName), scanCounts(counts) {
+        // get relation info from schema
+        auto it = TPCH::schema.find(relName);
+        assert(it != TPCH::schema.end());
+        auto& rel = it->second;
+        // create IUs for all available attributes
+        attributes.reserve(rel.size());
+        for (auto& att : rel) attributes.emplace_back(IU{att.first, att.second});
+
+        if (scanCounts && scanCounts->find(relName) != scanCounts->end()) {
+            totalScansForThisTable = scanCounts->at(relName);
+        }
     }
 
     // Add a predicate to evaluate
@@ -158,9 +185,14 @@ struct VectorScan : public Operator {
         for (auto& iu : attributes) result.add(&iu);
         return result;
     }
+
     
     
     void produce(const IUSet& required, ConsumerFn consume, MorselInitFn init) override {
+
+       
+
+       
 
         
 
@@ -168,6 +200,55 @@ struct VectorScan : public Operator {
 
         fmt::print("ParallelTupleBuffer<std::tuple<char>> {};\n",
         globalStringBuffer);
+
+        // Load columns
+        std::vector<IU*> required_vec(required.begin(), required.end());
+        std::sort(required_vec.begin(), required_vec.end(), [this](IU* a, IU* b) {
+            return getColumnIndex(a->name) < getColumnIndex(b->name);
+        });
+
+        
+
+
+
+
+      
+
+        std::unordered_map<IU*, std::string> bufferNames;
+
+        auto l_orderkey_buffer = genVar("l_orderkey_buffer");
+        auto l_suppkey = genVar("col_l_suppkey");
+
+
+        
+
+        if(totalScansForThisTable > 1) {
+
+                    for (IU* iu : required_vec) {
+                    
+                        std::string bufferName = genVar(iu->varname);  // e.g., "l_orderkey_buffer_0"
+                    
+                        // Store in map
+                        bufferNames[iu] = bufferName;
+                    
+                        fmt::print("auto& {} = hpqp::g_columnBufferRegistry.getOrInit<{}>(\"{}\", {}, db.num_rowgroups(\"{}\"));\n",
+                            bufferName,tname(iu->type), relName, getColumnIndexExpr(*iu), relName);
+                }
+
+                
+
+
+            }
+        
+
+        
+
+
+       
+
+      
+     
+
 
 
 
@@ -269,11 +350,9 @@ struct VectorScan : public Operator {
 
 
                 }
-            // Load columns
-            std::vector<IU*> required_vec(required.begin(), required.end());
-            std::sort(required_vec.begin(), required_vec.end(), [this](IU* a, IU* b) {
-                return getColumnIndex(a->name) < getColumnIndex(b->name);
-            });
+
+            
+            
 
             for (size_t i = 0; i < required_vec.size(); ++i) {
                 IU* iu = required_vec[i];
@@ -330,8 +409,54 @@ struct VectorScan : public Operator {
                     i = j - 1;
                 } else {
                     // Single column - load normally
-                    fmt::print("auto col_{} = scan.get_column_chunk<{}>(rgid, {});\n",
-                        iu->varname, tname(iu->type), getColumnIndexExpr(*iu));
+                    
+                    /*auto start = genVar("start");
+                    auto end = genVar("end");
+                    fmt::print("auto {} = std::chrono::high_resolution_clock::now();", start);*/
+                    if(totalScansForThisTable > 1) {
+
+                        std::string bufferName = bufferNames.at(iu);  // safe if iu was in required_vec
+                        //fmt::print("// Use buffer: {}\n", bufferName);
+
+                        fmt::print("auto* col_{} = {}.load(rgid);\n",
+                            iu->varname, bufferName);
+    
+    
+                            genBlock(fmt::format("if (!col_{})", iu->varname) , [&] {
+                                fmt::print("auto chunk = scan.get_column_chunk<{}>(rgid, {});\n",
+                                     tname(iu->type), getColumnIndexExpr(*iu));
+                                
+                                    fmt::print("{}.store(rgid, std::move(chunk));\n",
+                                        bufferName,iu->varname);
+
+                             fmt::print("col_{} = {}.load(rgid);\n",
+                            iu->varname, bufferName);
+        
+        
+                            });
+
+
+                    }
+                    else{
+                        fmt::print("auto col_{} = scan.get_column_chunk<{}>(rgid, {});\n",
+                                    iu->varname, tname(iu->type), getColumnIndexExpr(*iu));
+                    }
+                    
+                    
+                   
+                    
+                   
+
+
+                        
+                        
+
+
+                     
+                        /*fmt::print("auto {} = std::chrono::high_resolution_clock::now();", end);
+                        fmt::print("{} += std::chrono::duration_cast<std::chrono::microseconds>({} - {}).count();", total_time, end, start);*/
+
+                       
                 }
             }
 
@@ -415,7 +540,12 @@ struct VectorScan : public Operator {
             
         });
     });
+
+    
     fmt::print(");\n");  // end of parallel_for
+
+   
+    //fmt::print("std::cout  << \" total time: = \"<<  {}  << std::endl;\n", total_time);
     fmt::print("{}.finalize();\n", globalStringBuffer);
 
    

@@ -3,6 +3,8 @@
 class TableScan final : public Operator {
     static int selCount;
     static size_t cardinality;
+
+    
     
     std::string tableName;
     std::vector<Expression> restrictions;
@@ -18,6 +20,8 @@ public:
     static std::string largestTable;
     static bool USE_PQLITE;
     static bool VECTORIZED_EXPRESSIONS;
+    // Add static flag to know if we should pass vectorScanCounts
+    static bool hasVectorScanCounts;
 
     TableScan(const nlohmann::json& op) {
         tableName = op["tablename"];
@@ -65,7 +69,15 @@ public:
 
     std::string compile(std::unordered_set<IU> requestedIUs) override {
         std::string op = USE_PQLITE ? "VectorScan" : "Scan";
-        fmt::print("auto {} = make_unique<{}>(\"{}\");\n", operatorName, op, tableName);
+        
+        // Generate VectorScan with counts parameter if available
+        if (USE_PQLITE && hasVectorScanCounts) {
+            fmt::print("auto {} = make_unique<{}>(\"{}\", &vectorScanCounts);\n", 
+                      operatorName, op, tableName);
+        } else {
+            fmt::print("auto {} = make_unique<{}>(\"{}\");\n", 
+                      operatorName, op, tableName);
+        }
 
         for (const auto& iu : providedIus){
              fmt::print("IU* {} = {}->getIU(\"{}\");\n", iu.name, operatorName, columnName[iu]);
@@ -93,3 +105,5 @@ public:
         return inputName;
     };
 };
+// Initialize the new static member
+bool TableScan::hasVectorScanCounts = false;
