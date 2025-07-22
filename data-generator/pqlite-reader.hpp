@@ -95,7 +95,11 @@ unsigned rowgroup_size = 64 * 1024)
 
   ~PQLiteTableReader() { writer.finalizeFooter(colnames); }
 
+
+
+
  private:
+  //static constexpr size_t MAX_CHUNK_SIZE = 4 * 1024;  // 4KB max chunk size
   template <typename T, typename F, unsigned I = 0>
   constexpr inline T fold_buffers(T init_value, const F &fn) {
     if constexpr (I == sizeof...(Ts)) {
@@ -105,11 +109,25 @@ unsigned rowgroup_size = 64 * 1024)
     }
   }
 
-  void flush_buffers(bool force) {
+  /*void flush_buffers(bool force) {
     auto rows = std::get<0>(buffers).buffered_rows();
+
+    // Check if we should flush based on estimated size
+    size_t est_size = 0;
+    fold_buffers(0, [&, this]<unsigned I>(auto &output, unsigned num, unsigned v) {
+      est_size += output.stats.output_size;
+      return 0;
+    });
+
+    // Flush if we exceed size limit OR row limit
+    /*if (!force && rows < rowgroup_size && est_size < MAX_CHUNK_SIZE) {
+      return;
+    }
+
     if (!force && rows < rowgroup_size) {
       return;
     }
+    
     std::array<pqlite::ColumnChunkWriter, sizeof...(Ts)> chunks;
     size_t est_used_bytes = 0;
     fold_buffers(0, [&, this]<unsigned I>(auto &output, unsigned num, unsigned v) {
@@ -122,13 +140,13 @@ unsigned rowgroup_size = 64 * 1024)
         auto est_output = out.stats.output_size;
         // DEBUG: Print input size
         /*std::cout << "Before compression: input.size()=" << out.items.size() 
-        << " bytes=" << (out.items.size() * sizeof(value_t)) << std::endl;*/
+        << " bytes=" << (out.items.size() * sizeof(value_t)) << std::endl;
 
         auto [bytes, encoding] =
             pqlite::PQLColumnCompression<value_t>::compress(target.data, {out.items}, out.stats);
 
           // DEBUG: Print compressed size
-        /*std::cout << "After compression: bytes=" << bytes << std::endl;*/
+        /*std::cout << "After compression: bytes=" << bytes << std::endl;
         this->used_encodings[static_cast<unsigned>(encoding)]++;
         target = {.size_bytes = bytes, .encoding = encoding, .type = p2c::type_tag<value_t>::tag};
 
@@ -137,7 +155,7 @@ unsigned rowgroup_size = 64 * 1024)
         /*size_t total_aligned = pqlite::detail::round_to_next<4096>(sizeof(pqlite::PQLColumnChunk) + bytes);
         size_t adjusted_bytes = total_aligned - sizeof(pqlite::PQLColumnChunk);
 
-        target = {.size_bytes = adjusted_bytes, .encoding = encoding, .type = p2c::type_tag<value_t>::tag};*/
+        target = {.size_bytes = adjusted_bytes, .encoding = encoding, .type = p2c::type_tag<value_t>::tag};
 
 
         if (est_output < bytes) {
@@ -152,8 +170,58 @@ unsigned rowgroup_size = 64 * 1024)
     });
     /// write to output
     writer.addRowGroup(chunks, rows, static_cast<size_t>(static_cast<double>(est_used_bytes) * 1.2));
+  }*/
+
+  void flush_buffers(bool force) {
+    auto rows = std::get<0>(buffers).buffered_rows();
+    if (!force && rows < rowgroup_size) {
+      return;
+    }
+    std::array<pqlite::ColumnChunkWriter, sizeof...(Ts)> chunks;
+    size_t est_used_bytes = 0;
+    fold_buffers(0, [&, this]<unsigned I>(auto &output, unsigned num, unsigned v) {
+      using value_t = typename std::decay<decltype(output)>::type::value_t;
+      est_used_bytes += output.stats.output_size;
+      auto idx = I;
+      ensure(std::get<I>(buffers).buffered_rows() == rows, "Buffered rows mismatch");
+      chunks[I] = pqlite::ColumnChunkWriter([this, idx](pqlite::PQLColumnChunkMetadata &metadata, std::byte* data_ptr) {
+        auto& out = std::get<I>(this->buffers);
+        auto est_output = out.stats.output_size;
+        
+        // Compress directly into the data section
+        auto [bytes, encoding] = 
+            pqlite::PQLColumnCompression<value_t>::compress(data_ptr, {out.items}, out.stats);
+        this->used_encodings[static_cast<unsigned>(encoding)]++;
+        
+        // Fill metadata with compression results
+        metadata.size_bytes = bytes;
+        metadata.encoding = encoding;
+        metadata.type = p2c::type_tag<value_t>::tag;
+        
+        if (est_output < bytes) {
+          std::cout << "  wrote " << bytes << " bytes in " << to_string(encoding) << std::endl
+                    << "     vs " << est_output << " uncompressed"
+                    << " in col " << this->colnames[I] << " (" << p2c::tname(p2c::type_tag<value_t>::tag) << ")" << std::endl;
+        }
+        out.clear();
+        assert(out.stats.output_size == out.stats.initialOutputSize());
+      });
+      return 0;
+    });
+    /// write to output
+    writer.addRowGroup(chunks, rows, static_cast<size_t>(static_cast<double>(est_used_bytes) * 1.2));
   }
 
+
+
+
+
+
+
 };  // struct TableReader
+
+
+
+
 
 } // namespace p2c

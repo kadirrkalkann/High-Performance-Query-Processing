@@ -15,7 +15,275 @@
 
 /// 'parquet lite'
 namespace pqlite {
+/// header at the beginning of the file
+class PQLHeader;
+/// header in each row group
+class PQLRowGroup;
+/// column metadata (stored separately from data)
+struct PQLColumnChunkMetadata;
+/// footer at the end of the file
+class PQLFooter;
+/// overall file
+class PQLiteFile;
 
+
+/// various utilities for encoding/decoding
+namespace detail {
+/// align the given pointer to alignof(T)
+template <typename T, typename C>
+void align(C*& cursor) {
+  cursor = std::bit_cast<C*>((reinterpret_cast<size_t>(cursor) + alignof(T) - 1) & -alignof(T));
+}
+/// round up the given value to the next multiple of granularity
+static constexpr size_t round_to_next(size_t value, uint64_t granularity) {
+  auto mod = (value % granularity);
+  return mod ? value - mod + granularity : value;
+}
+/// round up the given value to the next multiple of granularity
+template <size_t granularity>
+static constexpr size_t round_to_next(size_t value) {
+  return round_to_next(value, granularity);
+}
+/// extend from this to prevent copying
+struct no_copy {
+  no_copy() = default;
+  no_copy(const no_copy&) = delete;
+  no_copy& operator=(const no_copy&) = delete;
+};
+/// extend from this to prevent moving
+struct no_move {
+  no_move() = default;
+  no_move(no_move&&) = delete;
+  no_move& operator=(no_move&&) = delete;
+};
+}  // namespace detail
+
+
+struct PQLHeader {
+  char version[16];
+  size_t footer_offset;
+  size_t file_size;
+};
+
+// Metadata for a column chunk (stored separately from data)
+struct PQLColumnChunkMetadata {
+  size_t size_bytes;
+  PQLEncoding encoding;
+  p2c::Type type;
+};
+
+// Updated writer function to work with separated structure
+using ColumnChunkWriter = std::function<void(PQLColumnChunkMetadata&, std::byte*)>;
+
+struct PQLRowGroup : detail::no_copy, detail::no_move {
+    size_t columns;
+    size_t rows;
+    size_t metadata_size;  // Total size of metadata section
+    size_t data_size;      // Total size of data section
+    
+    struct {
+        // Offsets for metadata
+        size_t chunk_offsets_metadata;  // Offset to metadata offset array (relative to storage[0])
+        size_t chunk_data_metadata;     // Offset to first PQLColumnChunkMetadata (relative to storage[0])
+        
+        // Offsets for actual data  
+        size_t chunk_offsets;           // Offset to data offset array (relative to storage[metadata_size])
+        size_t chunk_data;              // Offset to first column data (relative to storage[metadata_size])
+    } offsets;
+    
+    // Storage layout:
+    // storage[0..metadata_size-1]:              Metadata section [offset array][PQLColumnChunkMetadata objects]
+    // storage[metadata_size..metadata_size+data_size-1]: Data section [offset array][actual column data]
+    std::byte storage[];
+
+private:
+    // Helper to get metadata array pointer
+    std::byte* metadata_ptr() {
+        return storage;
+    }
+    
+    const std::byte* metadata_ptr() const {
+        return storage;
+    }
+    
+    // Helper to get data array pointer
+    std::byte* data_ptr() {
+        return storage + metadata_size;
+    }
+    
+    const std::byte* data_ptr() const {
+        return storage + metadata_size;
+    }
+
+public:
+    // returns the number of columns
+    [[nodiscard]] size_t column_count() const { return columns; }
+
+    // returns the number of rows
+    [[nodiscard]] size_t row_count() const { return rows; }
+
+    // access metadata for a specific column chunk by index
+    [[nodiscard]] const PQLColumnChunkMetadata* column_metadata_at(size_t i) const {
+        auto metadata = metadata_ptr();
+        auto offsets_ptr = reinterpret_cast<const unsigned*>(metadata + offsets.chunk_offsets_metadata);
+        auto metadata_base = metadata + offsets.chunk_data_metadata;
+
+        size_t start = offsets_ptr[i];
+        return reinterpret_cast<const PQLColumnChunkMetadata*>(metadata_base + start);
+    }
+
+    // access data for a specific column chunk by index
+    [[nodiscard]] const std::byte* column_data_at(size_t i) const {
+        auto data = data_ptr();
+        auto offsets_ptr = reinterpret_cast<const unsigned*>(data + offsets.chunk_offsets);
+        auto data_base = data + offsets.chunk_data;
+
+        size_t start = offsets_ptr[i];
+        return data_base + start;
+    }
+
+    // get both metadata and data for a column
+    [[nodiscard]] std::tuple<const PQLColumnChunkMetadata*, const std::byte*> column_at(size_t i) const {
+        return {column_metadata_at(i), column_data_at(i)};
+    }
+
+    // iterator over column chunks (returns metadata + data pointer pairs)
+    struct ColumnChunkIterator {
+        const PQLRowGroup* group;
+        size_t idx;
+
+        using value_type = std::tuple<const PQLColumnChunkMetadata*, const std::byte*>;
+        using difference_type = std::ptrdiff_t;
+        using pointer = value_type*;
+        using reference = value_type;
+        using iterator_category = std::forward_iterator_tag;
+
+        reference operator*() const {
+            return group->column_at(idx);
+        }
+
+        ColumnChunkIterator& operator++() {
+            ++idx;
+            return *this;
+        }
+
+        ColumnChunkIterator operator++(int) {
+            ColumnChunkIterator tmp = *this;
+            ++(*this);
+            return tmp;
+        }
+
+        bool operator==(const ColumnChunkIterator& other) const {
+            return group == other.group && idx == other.idx;
+        }
+    };
+
+    [[nodiscard]] ColumnChunkIterator begin() const { return ColumnChunkIterator{this, 0}; }
+    [[nodiscard]] ColumnChunkIterator end() const { return ColumnChunkIterator{this, column_count()}; }
+
+    static PQLRowGroup& writeAt(std::byte*& cursor, size_t rows, std::span<ColumnChunkWriter> columns) {
+        // Layout:
+        // [PQLRowGroup header with columns, rows, metadata_size, data_size, offsets]
+        // storage[]:
+        //   === METADATA SECTION ===
+        //   [metadata offset array of unsigned (columns+1)]
+        //   [PQLColumnChunkMetadata 1]
+        //   [PQLColumnChunkMetadata 2]
+        //   ...
+        //   === DATA SECTION ===
+        //   [data offset array of unsigned (columns+1)]
+        //   [Column data 1]
+        //   [Column data 2]
+        //   ...
+
+        detail::align<PQLRowGroup>(cursor);
+        auto group_ptr = reinterpret_cast<PQLRowGroup*>(cursor);
+        group_ptr->columns = columns.size();
+        group_ptr->rows = rows;
+
+        // === PREPARE SECTIONS ===
+        
+        // Metadata offsets array
+        auto metadata_section = group_ptr->storage;
+        auto metadata_offsets_ptr = reinterpret_cast<unsigned*>(metadata_section);
+        detail::align<unsigned>(metadata_offsets_ptr);
+        metadata_offsets_ptr[0] = 0;
+
+        // Metadata objects start
+        auto metadata_start = reinterpret_cast<std::byte*>(metadata_offsets_ptr + (columns.size() + 1));
+        detail::align<PQLColumnChunkMetadata>(metadata_start);
+
+        // Calculate metadata section size first
+        auto temp_metadata_ptr = metadata_start;
+        for (size_t i = 0; i < columns.size(); ++i) {
+            detail::align<PQLColumnChunkMetadata>(temp_metadata_ptr);
+            temp_metadata_ptr += sizeof(PQLColumnChunkMetadata);
+            metadata_offsets_ptr[i + 1] = static_cast<unsigned>(temp_metadata_ptr - metadata_start);
+        }
+        group_ptr->metadata_size = temp_metadata_ptr - metadata_section;
+
+        // Data section setup
+        auto data_section_start = group_ptr->storage + group_ptr->metadata_size;
+        detail::align<unsigned>(data_section_start);
+        
+        // Data offsets array
+        auto data_offsets_ptr = reinterpret_cast<unsigned*>(data_section_start);
+        data_offsets_ptr[0] = 0;
+
+        // Actual data start
+        auto data_start = reinterpret_cast<std::byte*>(data_offsets_ptr + (columns.size() + 1));
+        detail::align<std::max_align_t>(data_start);
+
+        // === SINGLE PASS: COMPRESS AND WRITE ===
+        
+        auto metadata_ptr = metadata_start;
+        auto data_ptr = data_start;
+        unsigned data_offset = 0;
+
+        for (size_t i = 0; i < columns.size(); ++i) {
+            // Get pointers to where metadata and data should be written
+            auto meta_ptr = reinterpret_cast<PQLColumnChunkMetadata*>(
+                metadata_start + metadata_offsets_ptr[i]
+            );
+            detail::align<std::max_align_t>(data_ptr);
+
+            // Call the writer once with both metadata and data pointers
+            columns[i](*meta_ptr, data_ptr);
+
+            // Update data offset based on actual compressed size
+            auto data_size = static_cast<unsigned>(
+                detail::round_to_next<alignof(std::max_align_t)>(meta_ptr->size_bytes)
+            );
+            data_offset += data_size;
+            data_ptr += data_size;
+            data_offsets_ptr[i + 1] = data_offset;
+
+            // Debug output
+            std::cout << "Column " << i 
+                      << " metadata at " << reinterpret_cast<size_t>(meta_ptr)
+                      << " data at " << reinterpret_cast<size_t>(data_ptr - data_size)
+                      << " size_bytes=" << meta_ptr->size_bytes << std::endl;
+        }
+
+        // Calculate total data size
+        group_ptr->data_size = data_ptr - data_section_start;
+
+        // Update cursor to point after everything
+        cursor = data_ptr;
+
+        // Set offsets
+        // Metadata offsets are relative to storage[0]
+        group_ptr->offsets.chunk_offsets_metadata = reinterpret_cast<std::byte*>(metadata_offsets_ptr) - group_ptr->storage;
+        group_ptr->offsets.chunk_data_metadata = metadata_start - group_ptr->storage;
+        // Data offsets are relative to storage[metadata_size] (start of data section)
+        group_ptr->offsets.chunk_offsets = reinterpret_cast<std::byte*>(data_offsets_ptr) - data_section_start;
+        group_ptr->offsets.chunk_data = data_start - data_section_start;
+
+        return *group_ptr;
+    }
+
+
+/*
 /// header at the beginning of the file
 class PQLHeader;
 /// header in each row group
@@ -149,7 +417,7 @@ public:
     [[nodiscard]] ColumnChunkIterator begin() const {return ColumnChunkIterator{this, 0};}
     [[nodiscard]] ColumnChunkIterator end() const {return ColumnChunkIterator{this, column_count()};}
 
-    /*static PQLRowGroup& writeAt(std::byte*& cursor, size_t rows, std::span<ColumnChunkWriter> columns) {
+    static PQLRowGroup& writeAt(std::byte*& cursor, size_t rows, std::span<ColumnChunkWriter> columns) {
         // layout:
         // [offset array of unsigned (columns+1)]
         // [PQLColumnChunk 1: size_bytes, encoding, data...]
@@ -206,14 +474,14 @@ public:
         group_ptr->offsets.chunk_data    = reinterpret_cast<std::byte*>(chunk_data_start) - base_byte;
 
         return *group_ptr;
-    }
+    }*/
 
     // static size_t estimateOnDiskSize(std::span<const PQLInMemoryColumnChunk> columns) {
     //     size_t total = (columns.size() + 1) * sizeof(unsigned);
     //     total += columns.size() * (alignof(PQLColumnChunk) + sizeof(PQLColumnChunk));
     //     for (auto& c : columns) { total += c.size_bytes; }
     //     return total;
-    // }*/
+    // }
 
 
     //new version with size_t offsets
@@ -304,7 +572,7 @@ public:
 
     // 4kb chunk->data alignment.
 
-    static PQLRowGroup& writeAt(std::byte*& cursor, size_t rows, std::span<ColumnChunkWriter> columns) {
+    /*static PQLRowGroup& writeAt(std::byte*& cursor, size_t rows, std::span<ColumnChunkWriter> columns) {
         // layout:
         // [offset array of unsigned (columns+1)]
         // [PQLColumnChunk 1: size_bytes, encoding, data...]
@@ -399,7 +667,7 @@ public:
         group_ptr->offsets.chunk_data    = reinterpret_cast<std::byte*>(chunk_data_start) - base_byte;
     
         return *group_ptr;
-    }
+    }*/
 
 
 

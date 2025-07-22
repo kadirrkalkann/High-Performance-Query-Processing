@@ -67,9 +67,17 @@ public:
         if (col_idx == -1)
             throw std::runtime_error("Column not found: " + column_name);
 
-        const auto& rowgroup = table.getRowGroup(rgid);
-        const auto* chunk = rowgroup.column_chunk_at(col_idx);
-        return pqlite::PQLColumnCompression<T>::decompress(chunk->data, chunk->size_bytes, chunk->encoding);
+        
+
+        
+        auto [metadata, data] = table.getRowGroup(rgid).column_at(col_idx);
+    
+        return pqlite::PQLColumnCompression<T>::decompress(data, metadata->size_bytes, metadata->encoding);
+
+        
+
+       
+       
     }
 
     size_t rows_in_rowgroup(std::string relName, size_t index) {
@@ -107,7 +115,7 @@ public:
     PQLScan(const PQLDatabase& db, const std::string& table)
         : db_(db), table_(table) {}
 
-    [[gnu::always_inline]] const pqlite::PQLColumnChunk* get_column_chunk(unsigned rowgroup, unsigned col) const {
+    /*[[gnu::always_inline]] const pqlite::PQLColumnChunk* get_column_chunk(unsigned rowgroup, unsigned col) const {
         auto& pqlfile = db_.get_table(table_);
         return pqlfile.getRowGroup(rowgroup).column_chunk_at(col);
     }
@@ -116,13 +124,21 @@ public:
     [[gnu::always_inline]] DataColumn<T> get_column_chunk(unsigned rowgroup, unsigned col) const {
         const auto* chunk = get_column_chunk(rowgroup, col);
         return pqlite::PQLColumnCompression<T>::decompress(chunk->data, chunk->size_bytes, chunk->encoding);
+    }*/
+
+    template<typename T>
+    [[gnu::always_inline]] DataColumn<T> get_column_chunk(unsigned rowgroup, unsigned col) const {
+        auto& pqlfile = db_.get_table(table_);
+        auto [metadata, data] = pqlfile.getRowGroup(rowgroup).column_at(col);
+        
+        return pqlite::PQLColumnCompression<T>::decompress(data, metadata->size_bytes, metadata->encoding);
     }
 
     size_t rows_in_rowgroup(unsigned rowgroup) const {
         return db_.get_table(table_).getRowGroup(rowgroup).row_count();
     }
 
-        struct ChunkInfoNew {
+       /* struct ChunkInfoNew {
             size_t chunk_ptr;
             size_t data_ptr;
             size_t data_size;
@@ -180,7 +196,7 @@ private:
         /*for (size_t offset = 0; offset < total_size; offset += 4096) {
             // Touch each page to ensure it's loaded
             [[maybe_unused]] volatile auto dummy = *(touch_ptr + offset);
-        }*/
+        }
 
         // Ensure we read every 4KB page boundary
         for (size_t offset = 0; offset < total_size; offset += 4096) {
@@ -211,7 +227,7 @@ private:
     DataColumn<T> decompress_single_column(const pqlite::PQLRowGroup& rowgroup_ref, unsigned col_idx) const {
         const auto* chunk = rowgroup_ref.column_chunk_at(col_idx);
         return pqlite::PQLColumnCompression<T>::decompress(chunk->data, chunk->size_bytes, chunk->encoding);
-    }
+    }*/
 
 
 

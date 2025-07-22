@@ -46,9 +46,9 @@ struct BlockedRange {
 
 void parallel_for( BlockedRange range, const std::function<void(BlockedRange)>& cb) {
 
-    size_t threads = std::thread::hardware_concurrency(); //number of hardware threads.
-    if (threads == 0) threads = 4; // fallback
-    //size_t threads=1;
+    //size_t threads = std::thread::hardware_concurrency(); //number of hardware threads.
+    //if (threads == 0) threads = 4; // fallback
+    size_t threads=1;
     size_t total = range.end - range.begin;
     size_t morsel_size = std::max<size_t>(1, total / (threads * 3)); //  //  around 3 morsels per thread (so threads can steal)
 
@@ -115,21 +115,25 @@ void parallel_for_phase_1( BlockedRange range, const std::function<void(BlockedR
 
 
 
-
+//stringview
 /*template<typename T>
 struct ColumnBuffer {
-    std::vector<T*> rgid_data;
+    std::vector<std::optional<p2c::DataColumn<T>>> rgid_data;  // Store DataColumn objects
 
     void init(size_t num_rgs) {
-        rgid_data.resize(num_rgs, nullptr);
+        rgid_data.resize(num_rgs);
     }
 
-    void store(size_t rgid, T* ptr) {
-        rgid_data[rgid] = ptr;
+    void store(size_t rgid, p2c::DataColumn<T> data) {  // Store DataColumn by value
+        rgid_data[rgid] = std::move(data);
     }
 
-    T* load(size_t rgid) const {
-        return rgid_data[rgid];
+    // Return whatever type data() returns
+    auto load(size_t rgid) const -> decltype(std::declval<p2c::DataColumn<T>>().data()) {
+        if (rgid < rgid_data.size() && rgid_data[rgid].has_value()) {
+            return rgid_data[rgid]->data();
+        }
+        return nullptr;
     }
 };*/
 

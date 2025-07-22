@@ -413,7 +413,7 @@ struct VectorScan : public Operator {
                     /*auto start = genVar("start");
                     auto end = genVar("end");
                     fmt::print("auto {} = std::chrono::high_resolution_clock::now();", start);*/
-                    if(totalScansForThisTable > 1) {
+                    if(totalScansForThisTable > 100) {
 
                         std::string bufferName = bufferNames.at(iu);  // safe if iu was in required_vec
                         //fmt::print("// Use buffer: {}\n", bufferName);
