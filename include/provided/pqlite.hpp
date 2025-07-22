@@ -149,7 +149,7 @@ public:
     [[nodiscard]] ColumnChunkIterator begin() const {return ColumnChunkIterator{this, 0};}
     [[nodiscard]] ColumnChunkIterator end() const {return ColumnChunkIterator{this, column_count()};}
 
-    /*static PQLRowGroup& writeAt(std::byte*& cursor, size_t rows, std::span<ColumnChunkWriter> columns) {
+    static PQLRowGroup& writeAt(std::byte*& cursor, size_t rows, std::span<ColumnChunkWriter> columns) {
         // layout:
         // [offset array of unsigned (columns+1)]
         // [PQLColumnChunk 1: size_bytes, encoding, data...]
@@ -213,7 +213,7 @@ public:
     //     total += columns.size() * (alignof(PQLColumnChunk) + sizeof(PQLColumnChunk));
     //     for (auto& c : columns) { total += c.size_bytes; }
     //     return total;
-    // }*/
+    // }
 
 
     //new version with size_t offsets
@@ -298,7 +298,7 @@ public:
         group_ptr->offsets.chunk_data    = reinterpret_cast<std::byte*>(chunk_data_start) - base_byte;
 
         return *group_ptr;
-    }*/
+    }
 
 
 
@@ -399,7 +399,7 @@ public:
         group_ptr->offsets.chunk_data    = reinterpret_cast<std::byte*>(chunk_data_start) - base_byte;
     
         return *group_ptr;
-    }
+    }*/
 
 
 
