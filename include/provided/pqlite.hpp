@@ -183,7 +183,7 @@ public:
 
     //without 4KB alignment
 
-    /*static PQLRowGroup& writeAt(std::byte*& cursor, size_t rows, std::span<ColumnChunkWriter> columns) {
+    static PQLRowGroup& writeAt(std::byte*& cursor, size_t rows, std::span<ColumnChunkWriter> columns) {
         // Layout:
         // [PQLRowGroup header with columns, rows, metadata_size, data_size, offsets]
         // storage[]:
@@ -282,10 +282,10 @@ public:
         group_ptr->offsets.chunk_data = data_start - data_section_start;
 
         return *group_ptr;
-    }*/
+    }
 
     // with 4KB aligment to data section start:
-    static PQLRowGroup& writeAt(std::byte*& cursor, size_t rows, std::span<ColumnChunkWriter> columns) {
+    /*static PQLRowGroup& writeAt(std::byte*& cursor, size_t rows, std::span<ColumnChunkWriter> columns) {
         // Layout:
         // [PQLRowGroup header with columns, rows, metadata_size, data_size, offsets]
         // storage[]:
@@ -399,7 +399,7 @@ public:
         group_ptr->offsets.chunk_data = data_start - data_section_start;
 
         return *group_ptr;
-    }
+    }*/
 
 
 /*
