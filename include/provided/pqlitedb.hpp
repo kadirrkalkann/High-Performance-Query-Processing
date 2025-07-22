@@ -134,11 +134,18 @@ public:
         return pqlite::PQLColumnCompression<T>::decompress(data, metadata->size_bytes, metadata->encoding);
     }
 
+    // In PQLScan class
+    [[gnu::always_inline]] std::tuple<const pqlite::PQLColumnChunkMetadata*, const std::byte*> 
+    get_column_chunk_pred(unsigned rowgroup, unsigned col) const {
+        auto& pqlfile = db_.get_table(table_);
+        return pqlfile.getRowGroup(rowgroup).column_at(col);
+    }
+
     size_t rows_in_rowgroup(unsigned rowgroup) const {
         return db_.get_table(table_).getRowGroup(rowgroup).row_count();
     }
 
-       /* struct ChunkInfoNew {
+        /*struct ChunkInfoNew {
             size_t chunk_ptr;
             size_t data_ptr;
             size_t data_size;
@@ -154,7 +161,7 @@ public:
             
             
             return {reinterpret_cast<size_t>(chunk_ptr),  reinterpret_cast<size_t>(chunk_ptr->data), chunk_ptr->size_bytes, header_size + chunk_ptr->size_bytes};
-        }
+        }*/
 
 
        // New coalesced column chunks function
@@ -180,13 +187,15 @@ private:
         const std::array<unsigned, sizeof...(Types)>& col_indices) const {
         
         // Get the memory range that spans all requested columns
-        const auto* first_chunk = rowgroup_ref.column_chunk_at(col_indices[0]);
-        const auto* last_chunk = rowgroup_ref.column_chunk_at(col_indices.back());
+        /*const auto* first_chunk = rowgroup_ref.column_chunk_at(col_indices[0]);
+        const auto* last_chunk = rowgroup_ref.column_chunk_at(col_indices.back());*/
+
+        auto [metadata_first, first_chunk] = rowgroup_ref.column_at(col_indices[0]);
+        auto [metadata_last, last_chunk] = rowgroup_ref.column_at(col_indices.back());
         
         // Calculate the total memory range
         const std::byte* start_ptr = reinterpret_cast<const std::byte*>(first_chunk);
-        const std::byte* end_ptr = reinterpret_cast<const std::byte*>(last_chunk) + 
-                                  sizeof(pqlite::PQLColumnChunk) + last_chunk->size_bytes;
+        const std::byte* end_ptr = reinterpret_cast<const std::byte*>(last_chunk) +  metadata_last->size_bytes;
         
         // Touch the memory range to ensure it's paged in
         // This is a hint to the OS to load the pages
@@ -196,7 +205,7 @@ private:
         /*for (size_t offset = 0; offset < total_size; offset += 4096) {
             // Touch each page to ensure it's loaded
             [[maybe_unused]] volatile auto dummy = *(touch_ptr + offset);
-        }
+        }*/
 
         // Ensure we read every 4KB page boundary
         for (size_t offset = 0; offset < total_size; offset += 4096) {
@@ -225,9 +234,13 @@ private:
     
     template<typename T>
     DataColumn<T> decompress_single_column(const pqlite::PQLRowGroup& rowgroup_ref, unsigned col_idx) const {
-        const auto* chunk = rowgroup_ref.column_chunk_at(col_idx);
-        return pqlite::PQLColumnCompression<T>::decompress(chunk->data, chunk->size_bytes, chunk->encoding);
-    }*/
+
+        auto [metadata, data] = rowgroup_ref.column_at(col_idx);
+        
+        return pqlite::PQLColumnCompression<T>::decompress(data, metadata->size_bytes, metadata->encoding);
+
+        
+    }
 
 
 

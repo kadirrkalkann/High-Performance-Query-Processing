@@ -181,7 +181,9 @@ public:
     [[nodiscard]] ColumnChunkIterator begin() const { return ColumnChunkIterator{this, 0}; }
     [[nodiscard]] ColumnChunkIterator end() const { return ColumnChunkIterator{this, column_count()}; }
 
-    static PQLRowGroup& writeAt(std::byte*& cursor, size_t rows, std::span<ColumnChunkWriter> columns) {
+    //without 4KB alignment
+
+    /*static PQLRowGroup& writeAt(std::byte*& cursor, size_t rows, std::span<ColumnChunkWriter> columns) {
         // Layout:
         // [PQLRowGroup header with columns, rows, metadata_size, data_size, offsets]
         // storage[]:
@@ -270,6 +272,123 @@ public:
 
         // Update cursor to point after everything
         cursor = data_ptr;
+
+        // Set offsets
+        // Metadata offsets are relative to storage[0]
+        group_ptr->offsets.chunk_offsets_metadata = reinterpret_cast<std::byte*>(metadata_offsets_ptr) - group_ptr->storage;
+        group_ptr->offsets.chunk_data_metadata = metadata_start - group_ptr->storage;
+        // Data offsets are relative to storage[metadata_size] (start of data section)
+        group_ptr->offsets.chunk_offsets = reinterpret_cast<std::byte*>(data_offsets_ptr) - data_section_start;
+        group_ptr->offsets.chunk_data = data_start - data_section_start;
+
+        return *group_ptr;
+    }*/
+
+    // with 4KB aligment to data section start:
+    static PQLRowGroup& writeAt(std::byte*& cursor, size_t rows, std::span<ColumnChunkWriter> columns) {
+        // Layout:
+        // [PQLRowGroup header with columns, rows, metadata_size, data_size, offsets]
+        // storage[]:
+        //   === METADATA SECTION ===
+        //   [metadata offset array of unsigned (columns+1)]
+        //   [PQLColumnChunkMetadata 1]
+        //   [PQLColumnChunkMetadata 2]
+        //   ...
+        //   === DATA SECTION ===
+        //   [data offset array of unsigned (columns+1)]
+        //   [Column data 1 - 4KB aligned]
+        //   [Column data 2 - 4KB aligned]
+        //   ...
+
+        constexpr size_t PAGE_SIZE = 4096;  // 4KB alignment for SSD pages
+
+        detail::align<PQLRowGroup>(cursor);
+        auto group_ptr = reinterpret_cast<PQLRowGroup*>(cursor);
+        group_ptr->columns = columns.size();
+        group_ptr->rows = rows;
+
+        // === PREPARE SECTIONS ===
+        
+        // Metadata offsets array
+        auto metadata_section = group_ptr->storage;
+        auto metadata_offsets_ptr = reinterpret_cast<unsigned*>(metadata_section);
+        detail::align<unsigned>(metadata_offsets_ptr);
+        metadata_offsets_ptr[0] = 0;
+
+        // Metadata objects start
+        auto metadata_start = reinterpret_cast<std::byte*>(metadata_offsets_ptr + (columns.size() + 1));
+        detail::align<PQLColumnChunkMetadata>(metadata_start);
+
+        // Calculate metadata section size first
+        auto temp_metadata_ptr = metadata_start;
+        for (size_t i = 0; i < columns.size(); ++i) {
+            detail::align<PQLColumnChunkMetadata>(temp_metadata_ptr);
+            temp_metadata_ptr += sizeof(PQLColumnChunkMetadata);
+            metadata_offsets_ptr[i + 1] = static_cast<unsigned>(temp_metadata_ptr - metadata_start);
+        }
+        group_ptr->metadata_size = temp_metadata_ptr - metadata_section;
+
+        // Data section setup
+        auto data_section_start = group_ptr->storage + group_ptr->metadata_size;
+        detail::align<unsigned>(data_section_start);
+        
+        // Data offsets array
+        auto data_offsets_ptr = reinterpret_cast<unsigned*>(data_section_start);
+        data_offsets_ptr[0] = 0;
+
+        // First column data start - align to 4KB boundary
+        auto data_start = reinterpret_cast<std::byte*>(data_offsets_ptr + (columns.size() + 1));
+        
+        // Align the first column to 4KB boundary relative to the entire file/buffer
+        auto absolute_data_start = reinterpret_cast<size_t>(data_start);
+        auto aligned_absolute_start = (absolute_data_start + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1);
+        data_start = reinterpret_cast<std::byte*>(aligned_absolute_start);
+
+        // === SINGLE PASS: COMPRESS AND WRITE ===
+        
+        auto metadata_ptr = metadata_start;
+        auto data_ptr = data_start;
+
+        for (size_t i = 0; i < columns.size(); ++i) {
+            // Get pointer to where metadata should be written
+            auto meta_ptr = reinterpret_cast<PQLColumnChunkMetadata*>(
+                metadata_start + metadata_offsets_ptr[i]
+            );
+            
+            // Ensure data pointer is 4KB aligned
+            auto absolute_ptr = reinterpret_cast<size_t>(data_ptr);
+            auto aligned_ptr = (absolute_ptr + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1);
+            data_ptr = reinterpret_cast<std::byte*>(aligned_ptr);
+            
+            // Update offset for this column
+            data_offsets_ptr[i] = static_cast<unsigned>(data_ptr - data_start);
+
+            // Call the writer once with both metadata and data pointers
+            columns[i](*meta_ptr, data_ptr);
+
+            // Move data pointer past the written data
+            data_ptr += meta_ptr->size_bytes;
+
+            // Debug output
+            std::cout << "Column " << i 
+                      << " metadata at " << reinterpret_cast<size_t>(meta_ptr)
+                      << " data at " << aligned_ptr
+                      << " size_bytes=" << meta_ptr->size_bytes 
+                      << " (aligned to 4KB)" << std::endl;
+        }
+
+        // Final offset (for consistency)
+        auto final_absolute_ptr = reinterpret_cast<size_t>(data_ptr);
+        auto final_aligned_ptr = (final_absolute_ptr + PAGE_SIZE - 1) & ~(PAGE_SIZE - 1);
+        data_offsets_ptr[columns.size()] = static_cast<unsigned>(
+            reinterpret_cast<std::byte*>(final_aligned_ptr) - data_start
+        );
+
+        // Calculate total data size (including padding)
+        group_ptr->data_size = reinterpret_cast<std::byte*>(final_aligned_ptr) - data_section_start;
+
+        // Update cursor to point after everything
+        cursor = reinterpret_cast<std::byte*>(final_aligned_ptr);
 
         // Set offsets
         // Metadata offsets are relative to storage[0]
