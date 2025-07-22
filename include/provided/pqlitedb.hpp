@@ -145,23 +145,21 @@ public:
         return db_.get_table(table_).getRowGroup(rowgroup).row_count();
     }
 
-        /*struct ChunkInfoNew {
-            size_t chunk_ptr;
+        struct ChunkInfoNew {
             size_t data_ptr;
-            size_t data_size;
-            size_t total_size;
+            size_t size;
 
         };
 
         ChunkInfoNew get_chunk_info_new(unsigned rowgroup, unsigned col) const {
-            auto& file = db_.get_table(table_);
-            auto& rg = file.getRowGroup(rowgroup);
+            auto& pqlfile = db_.get_table(table_);
             
-            auto [chunk_ptr, header_size] = rg.chunk_info(col);
+
+            auto [metadata, data] = pqlfile.getRowGroup(rowgroup).column_at(col);
             
             
-            return {reinterpret_cast<size_t>(chunk_ptr),  reinterpret_cast<size_t>(chunk_ptr->data), chunk_ptr->size_bytes, header_size + chunk_ptr->size_bytes};
-        }*/
+            return {reinterpret_cast<size_t>(data), metadata->size_bytes };
+        }
 
 
        // New coalesced column chunks function
