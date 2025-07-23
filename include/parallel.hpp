@@ -115,27 +115,6 @@ void parallel_for_phase_1( BlockedRange range, const std::function<void(BlockedR
 
 
 
-//stringview
-/*template<typename T>
-struct ColumnBuffer {
-    std::vector<std::optional<p2c::DataColumn<T>>> rgid_data;  // Store DataColumn objects
-
-    void init(size_t num_rgs) {
-        rgid_data.resize(num_rgs);
-    }
-
-    void store(size_t rgid, p2c::DataColumn<T> data) {  // Store DataColumn by value
-        rgid_data[rgid] = std::move(data);
-    }
-
-    // Return whatever type data() returns
-    auto load(size_t rgid) const -> decltype(std::declval<p2c::DataColumn<T>>().data()) {
-        if (rgid < rgid_data.size() && rgid_data[rgid].has_value()) {
-            return rgid_data[rgid]->data();
-        }
-        return nullptr;
-    }
-};*/
 
 template<typename T>
 struct ColumnBuffer {
@@ -151,7 +130,7 @@ struct ColumnBuffer {
 
     const T* load(size_t rgid) const {
         if (rgid < rgid_data.size() && rgid_data[rgid].has_value()) {
-            return rgid_data[rgid]->data();  // Assuming DataColumn has a data() method
+            return rgid_data[rgid]->data();
         }
         return nullptr;
     }
@@ -159,7 +138,7 @@ struct ColumnBuffer {
 
 
 struct ColumnBufferRegistry {
-    // table_name → col_idx → ColumnBuffer<T>
+    
     std::unordered_map<std::string, std::unordered_map<uint32_t, std::shared_ptr<void>>> registry;
 
     template<typename T>

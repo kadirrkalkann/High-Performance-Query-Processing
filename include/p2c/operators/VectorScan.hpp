@@ -379,7 +379,7 @@ struct VectorScan : public Operator {
                     }
                 }
                 
-                if (consecutive_indices.size() > 100) {
+                if (consecutive_indices.size() > 1) {
 
 
 
@@ -416,15 +416,11 @@ struct VectorScan : public Operator {
                     // Skip the columns we just handled
                     i = j - 1;
                 } else {
-                    // Single column - load normally
                     
-                    /*auto start = genVar("start");
-                    auto end = genVar("end");
-                    fmt::print("auto {} = std::chrono::high_resolution_clock::now();", start);*/
+                    // To use this part > 1 should be true currently doesnt support string_view
                     if(totalScansForThisTable > 100) {
 
-                        std::string bufferName = bufferNames.at(iu);  // safe if iu was in required_vec
-                        //fmt::print("// Use buffer: {}\n", bufferName);
+                        std::string bufferName = bufferNames.at(iu);  
 
                         fmt::print("auto* col_{} = {}.load(rgid);\n",
                             iu->varname, bufferName);

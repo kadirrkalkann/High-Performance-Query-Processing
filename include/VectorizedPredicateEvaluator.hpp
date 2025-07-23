@@ -52,7 +52,7 @@ public:
         
         
 
-       // And change your lambda definitions to use tag dispatch instead of template syntax:
+      
 for (const auto& cmp : restrictions) {
     auto lhs = cmp.lhs;
     auto rhs = cmp.rhs;
@@ -128,7 +128,7 @@ private:
     void apply_col_col_pred(std::vector<size_t>& sel_vec, unsigned rowgroup, int lhs_col_idx,
                             int rhs_col_idx, pred::Kind kind) {
 
-        // Updated to use new API
+        
         auto [lhs_metadata, lhs_data] = scan.get_column_chunk_pred(rowgroup, lhs_col_idx);
         auto [rhs_metadata, rhs_data] = scan.get_column_chunk_pred(rowgroup, rhs_col_idx);
 
@@ -148,7 +148,7 @@ private:
     template<typename T>
     void apply_pred(std::vector<size_t>& sel_vec, unsigned rowgroup, int col_idx,
                     const pred::ConstVal& rhs, pred::Kind kind) {
-        // Updated to use new API
+        
         auto [metadata, data] = scan.get_column_chunk_pred(rowgroup, col_idx);
         T constant = *reinterpret_cast<const T*>(rhs.val);
 
@@ -161,7 +161,7 @@ private:
             return;
         }
 
-        // STEP 2: Your existing compression-aware evaluation
+       
         // First case: Bitpacking (only for integer types and date)
         if constexpr (std::is_integral_v<T> || std::is_same_v<T, p2c::date>) {
             if (metadata->encoding == pqlite::PQLEncoding::Bitpacking) {
@@ -357,18 +357,7 @@ size_t dictionary_size(const pqlite::DictionaryPage<std::string_view>* page) {
         }
     }
 
-    /*inline const char* type_name(p2c::Type type) {
-        using enum p2c::Type;  // C++20 style (or remove this and use full names)
-        switch (type) {
-            case Integer: return "Integer";
-            case Double: return "Double";
-            case Char: return "Char";
-            case String: return "String";
-            case Date: return "Date";
-            default: return "Unknown";
-        }
-    }*/
-
+   
 
     
     template <typename T>
