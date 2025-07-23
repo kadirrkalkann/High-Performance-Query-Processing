@@ -147,7 +147,7 @@ struct ColumnBuffer {
 
     const T* load(size_t rgid) const {
         if (rgid < rgid_data.size() && rgid_data[rgid].has_value()) {
-            return rgid_data[rgid]->data();  // Assuming DataColumn has a data() method
+            return rgid_data[rgid]->data();  
         }
         return nullptr;
     }
@@ -155,7 +155,6 @@ struct ColumnBuffer {
 
 
 struct ColumnBufferRegistry {
-    // table_name → col_idx → ColumnBuffer<T>
     std::unordered_map<std::string, std::unordered_map<uint32_t, std::shared_ptr<void>>> registry;
 
     template<typename T>

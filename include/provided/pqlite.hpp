@@ -102,7 +102,7 @@ public:
         return reinterpret_cast<const PQLColumnChunk*>(chunk_base + start);
     }
 
-        // Add this to PQLRowGroup class (returns individual values, not ChunkInfoNew)
+        
     [[nodiscard]] std::tuple<const PQLColumnChunk*, size_t> chunk_info(size_t i) const {
         auto offsets_ptr = reinterpret_cast<const unsigned*>(data + offsets.chunk_offsets);
         auto chunk_base  = data + offsets.chunk_data;
